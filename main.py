@@ -236,20 +236,44 @@ async def chat_completions(request: Request):
                         headers={"Cache-Control": "no-store"})
 
     async def relay():
+        queue: asyncio.Queue = asyncio.Queue()
+        _DONE = object()
+
+        async def pump():
+            try:
+                async with client.stream("POST", target, headers=headers, json=payload) as resp:
+                    if resp.status_code >= 400:
+                        body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
+                        err = {"error": {"message": f"上游 DeepSeek HTTP {resp.status_code}: {body}"}}
+                        await queue.put(f"data: {json.dumps(err, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode("utf-8"))
+                        return
+                    # 逐字节原样转发：流式、思考链、工具调用全部不动。
+                    async for chunk in resp.aiter_bytes():
+                        await queue.put(chunk)
+            except Exception as exc:
+                log.exception("流式转发中断")
+                err = {"error": {"message": f"网关到上游的连接中断: {type(exc).__name__}"}}
+                await queue.put(f"data: {json.dumps(err, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode("utf-8"))
+            finally:
+                await queue.put(_DONE)
+
+        pump_task = asyncio.create_task(pump())
         try:
-            async with client.stream("POST", target, headers=headers, json=payload) as resp:
-                if resp.status_code >= 400:
-                    body = (await resp.aread()).decode("utf-8", errors="replace")[:500]
-                    err = {"error": {"message": f"上游 DeepSeek HTTP {resp.status_code}: {body}"}}
-                    yield f"data: {json.dumps(err, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode("utf-8")
-                    return
-                # 逐字节原样转发：流式、思考链、工具调用全部不动。
-                async for chunk in resp.aiter_bytes():
-                    yield chunk
-        except Exception as exc:
-            log.exception("流式转发中断")
-            err = {"error": {"message": f"网关到上游的连接中断: {type(exc).__name__}"}}
-            yield f"data: {json.dumps(err, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode("utf-8")
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    # 上游静默（思考/工具执行）期间发 SSE 注释帧保活：
+                    # 防止 Sealos ingress 等中间层因空闲超时 RST 连接
+                    # (客户端表现为 stream was reset: PROTOCOL_ERROR)。
+                    # SSE 标准规定冒号开头的行为注释，客户端解析时自动忽略。
+                    yield b": ping\n\n"
+                    continue
+                if item is _DONE:
+                    break
+                yield item
+        finally:
+            pump_task.cancel()
         # 不 close 客户端：全局复用，留给下一个请求
 
     return StreamingResponse(relay(), media_type="text/event-stream",
