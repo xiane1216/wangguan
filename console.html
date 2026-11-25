@@ -408,9 +408,9 @@ async function loadMemory(){
     $('profileView').textContent=d.profile||'(还没有画像，去工具页点「总结宝宝画像」)';
     $('rulesBadge').textContent=(d.core_rules_chars||0)+' 字';
     $('rulesView').textContent=d.core_rules||'(还没有约定契约，去工具页点「拉取核心准则订桶」)';
-    renderMilestones(d.milestones);
+    _ms=d.milestones||[];renderMilestones(_ms);
     renderRoughs(d.roughs);
-    renderThreads(d.threads);
+    _th=d.threads||[];renderThreads(_th);
     renderMemoryList('dailiesView','dailyBadge',d.recent_daily,'date');
     renderMemoryList('monthliesView','monthlyBadge',d.monthlies,'scope');
     renderMemoryList('quarterliesView','quarterlyBadge',d.quarterlies,'scope');
@@ -457,12 +457,15 @@ function renderThreads(list){
     </div>`;
   }).join('');
 }
+var _th=[],_ms=[];
 async function closeThread(scope){
   if(!confirm('把这条线索标记为「已了结」？之后他不会再惦记追问这件事。'))return;
+  const t=_th.find(x=>x.scope===scope);if(!t)return;
+  const prev=t.status;t.status='resolved';renderThreads(_th);
   try{
     const d=await api('/admin/thread_close?scope='+encodeURIComponent(scope),{method:'POST'});
-    if(d.ok)loadMemory();else alert('失败: '+(d.error||'未知错误'));
-  }catch(e){alert('失败: '+e.message)}
+    if(!d.ok)throw new Error(d.error||'未知错误');
+  }catch(e){t.status=prev;renderThreads(_th);alert('了结失败，已恢复: '+e.message)}
 }
 // milestones（我和宝宝的大事）
 function renderMilestones(list){
@@ -502,10 +505,12 @@ async function runMsScan(mode){
 }
 async function delMilestone(scope){
   if(!confirm('删除这条大事记录？'+scope))return;
+  const i=_ms.findIndex(x=>x.scope===scope);if(i<0)return;
+  const item=_ms[i];_ms.splice(i,1);renderMilestones(_ms);
   try{
     const d=await api('/admin/milestones/delete?scope='+encodeURIComponent(scope),{method:'POST'});
-    if(d.ok){loadMemory()}else{alert(d.error||'删除失败')}
-  }catch(e){alert('删除失败: '+e.message)}
+    if(!d.ok)throw new Error(d.error||'删除失败');
+  }catch(e){_ms.splice(Math.min(i,_ms.length),0,item);renderMilestones(_ms);alert('删除失败，已恢复: '+e.message)}
 }
 // regenerate
 const REGEN_HINTS={daily:'2026-10-14',monthly:'2026-10',quarterly:'2026-Q4',yearly:'2026'};
