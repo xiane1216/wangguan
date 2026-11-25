@@ -497,6 +497,22 @@ async def _next_thread_no(thread_map: dict) -> int:
     return (max(nums) + 1) if nums else 1
 
 
+def _thread_similar(a: str, b: str) -> bool:
+    """两条线索描述是否说的是同一件事（字符二元组重合度，够用且零依赖）。"""
+    import re as _re
+    norm = lambda t: _re.sub(r"[\s，。、！？,.!?“”\"'：:；;（）()「」]", "", (t or "").replace("宝宝", "她").replace("爸爸", "我"))
+    x, y = norm(a), norm(b)
+    if not x or not y:
+        return False
+    if x in y or y in x:
+        return True
+    gx = {x[i:i + 2] for i in range(len(x) - 1)}
+    gy = {y[i:i + 2] for i in range(len(y) - 1)}
+    if not gx or not gy:
+        return False
+    return len(gx & gy) / min(len(gx), len(gy)) >= 0.45
+
+
 async def _apply_thread_ops(thread_map: dict, ops: dict, today: date) -> dict:
     """把每日总结判定的 [闭环]/[线索] 写回 thread 表，返回最新 open 映射（后续天接着用）。"""
     for tid in ops.get("closed", []):
@@ -508,7 +524,26 @@ async def _apply_thread_ops(thread_map: dict, ops: dict, today: date) -> dict:
         })
         thread_map.pop(tid)
         log.info("线索闭环 %s：%s", tid, it["content"][:40])
+    # 去重：同一天的「开放日」会被反复重新总结，模型常把同一件事再登记一遍。
+    # 和开放中的线索、以及最近 3 天内登记过的线索（含已了结）比对，相似的直接跳过。
+    try:
+        recent_rows = await store.get_memories("thread", "", 200, desc=False)
+    except Exception:
+        recent_rows = []
+    seen = [it["content"] for it in thread_map.values()]
+    for r in recent_rows:
+        try:
+            m = json.loads(r.get("meta") or "{}")
+            od = date.fromisoformat(str(m.get("opened") or "")[:10])
+        except Exception:
+            continue
+        if (today - od).days <= 3:
+            seen.append((r.get("content") or "").strip())
     for desc in ops.get("opened", []):
+        if any(_thread_similar(desc, old) for old in seen):
+            log.info("线索去重跳过：%s", desc[:40])
+            continue
+        seen.append(desc)
         n = await _next_thread_no(thread_map)
         scope = f"t-{today.isoformat()}-{n}"
         await store.set_memory("thread", scope, desc, {
