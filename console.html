@@ -131,6 +131,11 @@ dialog h3{font-size:18px;margin-bottom:16px}
 @media(max-width:640px){.shell{padding:16px 12px 50px}.stat-grid{grid-template-columns:1fr 1fr}.brand-sub{display:none}.topbar{padding:14px 16px}}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin .6s linear infinite;vertical-align:-2px}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* 记忆页模块折叠 */
+#p-memory>.card>h2{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
+#p-memory>.card.fold>h2{margin-bottom:0}
+#p-memory>.card.fold>*:not(h2){display:none}
+.fold-arrow{margin-left:auto;font-size:13px;color:var(--accent-deep);padding:2px 8px;border-radius:10px;background:var(--surface2)}
 </style>
 </head>
 <body>
@@ -643,6 +648,19 @@ function init(){
   else{openSettings();}
 }
 window.addEventListener('DOMContentLoaded',init);
+</script>
+<script>
+// 记忆页：每个模块默认收起，点标题（▼/▲）展开或收起；刷新记忆不会改变展开状态
+(function(){
+  document.querySelectorAll('#p-memory>.card').forEach(function(card){
+    var h=card.querySelector(':scope>h2');if(!h)return;
+    var a=document.createElement('span');a.className='fold-arrow';
+    card.classList.add('fold');a.textContent='▼';h.appendChild(a);
+    h.addEventListener('click',function(){
+      var f=card.classList.toggle('fold');a.textContent=f?'▼':'▲';
+    });
+  });
+})();
 </script>
 </body>
 </html>
