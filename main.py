@@ -114,6 +114,10 @@ def _xray_base(payload: dict, messages: list) -> dict:
         "reasoning_chars": reasoning_chars,
         "tools_count": len(tools),
         "tools_chars": len(json.dumps(tools, ensure_ascii=False)) if tools else 0,
+        "tools": sorted(
+            [{"name": str(((t.get("function") or {}).get("name")) or t.get("name") or "?"),
+              "chars": len(json.dumps(t, ensure_ascii=False))} for t in tools if isinstance(t, dict)],
+            key=lambda x: -x["chars"]),
         "injected_block_chars": None,
     }
 
