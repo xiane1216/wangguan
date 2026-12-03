@@ -84,6 +84,11 @@ async def _chat(messages: list, max_tokens: int, temperature: float, strict_full
             if data.get("error"):
                 # 上游故障时可能出现 200 + {"error": ...} 结构
                 raise RuntimeError(f"DeepSeek 返回错误: {str(data['error'])[:300]}")
+            try:
+                import cost
+                cost.record(str(payload.get("model") or ""), data.get("usage") or {}, "后台总结")
+            except Exception:
+                pass
             message = ((data.get("choices") or [{}])[0]).get("message") or {}
             content = str(message.get("content") or "").strip()
             if content:

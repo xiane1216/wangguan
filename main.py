@@ -23,6 +23,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 
 import config
+import cost
 import memory
 import recall
 import ob_client
@@ -234,6 +235,10 @@ async def chat_completions(request: Request):
         log.exception("滚动压缩失败（本次请求将原样转发）")
 
     want_stream = bool(payload.get("stream", False))
+    started = cost.datetime.now(cost.TZ)
+    if started.year not in cost._holidays:
+        asyncio.create_task(cost.ensure_holidays(started.year))
+    model_name = str(payload.get("model") or "")
     target = f"{config.DEEPSEEK_BASE_URL}/chat/completions"
     headers = {"Authorization": f"Bearer {config.DEEPSEEK_API_KEY}",
                "Content-Type": "application/json"}
@@ -245,6 +250,13 @@ async def chat_completions(request: Request):
         except Exception as exc:
             log.exception("上游请求失败")
             return JSONResponse({"error": {"message": f"上游请求失败: {type(exc).__name__}"}}, status_code=502)
+        try:
+            if r.status_code < 400:
+                crec = cost.record(model_name, (r.json() or {}).get("usage") or {}, "聊天", started)
+                if crec:
+                    xrec["cost"] = crec
+        except Exception:
+            log.exception("记账失败")
         return Response(r.content, status_code=r.status_code, media_type="application/json",
                         headers={"Cache-Control": "no-store"})
 
@@ -261,8 +273,19 @@ async def chat_completions(request: Request):
                         await queue.put(f"data: {json.dumps(err, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode("utf-8"))
                         return
                     # 逐字节原样转发：流式、思考链、工具调用全部不动。
+                    tail = b""
                     async for chunk in resp.aiter_bytes():
                         await queue.put(chunk)
+                        tail = (tail + chunk)[-65536:]
+                    try:
+                        u = cost.usage_from_sse(tail)
+                        crec = cost.record(model_name, u, "聊天", started) if u else None
+                        if crec:
+                            xrec["cost"] = crec
+                        else:
+                            xrec["cost"] = {"error": "上游流里没带 usage"}
+                    except Exception:
+                        log.exception("记账失败")
             except Exception as exc:
                 log.exception("流式转发中断")
                 err = {"error": {"message": f"网关到上游的连接中断: {type(exc).__name__}"}}
@@ -599,6 +622,20 @@ async def admin_recall_test(request: Request):
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
 
+async def admin_cost(request: Request):
+    """花费记录：每条请求的 token 与钱（按官方价、高峰/空闲/法定节假日），以及按天汇总。"""
+    if not _check_admin(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    try:
+        days = int(request.query_params.get("days", "7"))
+        limit = int(request.query_params.get("limit", "100"))
+    except Exception:
+        days, limit = 7, 100
+    await cost.ensure_holidays(cost.datetime.now(cost.TZ).year)
+    return JSONResponse(cost.read(max(1, min(days, 366)), max(1, min(limit, 2000))),
+                        headers={"Cache-Control": "no-store"})
+
+
 async def admin_recall_reindex(request: Request):
     if not _check_admin(request):
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -671,6 +708,7 @@ app = Starlette(routes=[
     Route("/admin/preview", admin_preview, methods=["GET"]),
     Route("/debug/xray", debug_xray, methods=["GET"]),
     Route("/admin/recall_log", admin_recall_log, methods=["GET"]),
+    Route("/admin/cost", admin_cost, methods=["GET"]),
     Route("/admin/recall_test", admin_recall_test, methods=["GET"]),
     Route("/admin/recall_reindex", admin_recall_reindex, methods=["GET", "POST"]),
 ], lifespan=lifespan)
