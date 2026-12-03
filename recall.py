@@ -53,6 +53,7 @@ def _content_len(text: str) -> int:
 
 # ---- 关键词兜底：她这句话里的实词（按字二元组自动切，不写死任何词）在旧聊天里出现过，就拉进候选一起重排 ----
 _META_WORDS = _re.compile(r"(记忆|召回|记得|忘记|忘了|能不能|可不可以|是不是|看到|知道|网关|窗口|怎么|什么|为什么|因为|所以|但是|可是|就是|然后|还是|我们|你们|他们|自己|一下|一个|这个|那个|现在|今天|刚才)")
+_STOP_CH = set("我你他她它们这那哪是在有就都也还又很太说过之前后应该可能会要想去来到给把被让对跟和与吗呢吧啊个些么怎什为因所但可然")
 _kw_index: dict = {}
 _kw_n = -1
 
@@ -87,6 +88,8 @@ def _kw_candidates(query: str, cutoff: str, exclude: set, limit: int) -> tuple[l
     q = "".join(ch if ch not in _FILLER_CH else " " for ch in q)
     score, used = {}, []
     for g in _bigrams(q):
+        if len(g) == 2 and (g[0] in _STOP_CH or g[1] in _STOP_CH):
+            continue
         post = _kw_index.get(g)
         if not post or len(post) > max(30, n * 0.02):
             continue
@@ -269,6 +272,25 @@ def _doc_text(c: dict) -> str:
     return f"{config.USER_LABEL}：{c['u']}\n我：{c['a']}"
 
 
+def _next_u(j: int) -> str:
+    """紧接着的下一段（15 分钟内）她说的话：问答常被切成两段，比如她问完我猜、她再揭晓答案。"""
+    if j + 1 >= len(_meta):
+        return ""
+    try:
+        a = memory._parse_walltime(str(_meta[j].get("e") or _meta[j]["t"]))
+        b = memory._parse_walltime(str(_meta[j + 1]["t"]))
+        if a and b and timedelta(0) <= b - a <= timedelta(minutes=15):
+            return _clip(_meta[j + 1]["u"], 150)
+    except Exception:
+        pass
+    return ""
+
+
+def _rr_text(j: int) -> str:
+    n = _next_u(j)
+    return _doc_text(_meta[j]) + (f"\n{config.USER_LABEL}接着说：{n}" if n else "")
+
+
 async def build_index(full: bool = False) -> dict:
     global _vecs, _meta
     if not config.SILICONFLOW_API_KEY:
@@ -355,7 +377,8 @@ def _format(hits: list) -> str:
     lines = [f"\n\n{MARK}，仅供我参考，不是{config.USER_LABEL}这句话的一部分】"]
     for h in hits:
         d = str(h["t"])[:10]
-        lines.append(f"- {d} {config.USER_LABEL}：{h['u']}｜我：{h['a']}")
+        tail = f"｜{config.USER_LABEL}接着说：{h['n']}" if h.get("n") else ""
+        lines.append(f"- {d} {config.USER_LABEL}：{h['u']}｜我：{h['a']}{tail}")
     return "\n".join(lines)
 
 
@@ -414,7 +437,7 @@ async def apply(messages: list) -> tuple[list, dict | None]:
                 _sticky[key] = ""
                 _write_log(rec)
                 return msgs, rec
-            ranked = await _rerank(client, query, [_doc_text(_meta[j]) for j in cand],
+            ranked = await _rerank(client, query, [_rr_text(j) for j in cand],
                                    timeout=config.RECALL_TIMEOUT)
         ranked.sort(key=lambda x: -x[1])
         rec["top"] = [{"t": str(_meta[cand[i]]["t"])[:16], "score": round(s, 3),
@@ -424,12 +447,12 @@ async def apply(messages: list) -> tuple[list, dict | None]:
         for i, s in ranked:
             if s < config.RECALL_MIN_SCORE or len(hits) >= config.RECALL_MAX_HITS:
                 break
-            h = _meta[cand[i]]
+            h = dict(_meta[cand[i]], n=_next_u(cand[i]))
             if f"{config.USER_LABEL}：{h['u']}｜" in already:
                 rec.setdefault("dup", 0)
                 rec["dup"] += 1
                 continue
-            size = len(h["u"]) + len(h["a"])
+            size = len(h["u"]) + len(h["a"]) + len(h["n"])
             if total + size > config.RECALL_MAX_CHARS and hits:
                 break
             hits.append(h)
@@ -472,9 +495,9 @@ async def test_query(query: str) -> dict:
         out["kw"], out["kw_add"] = used[:10], len(kw)
         kw_set = set(kw)
         cand += kw
-        ranked = await _rerank(client, query, [_doc_text(_meta[j]) for j in cand], timeout=10)
+        ranked = await _rerank(client, query, [_rr_text(j) for j in cand], timeout=10)
     ranked.sort(key=lambda x: -x[1])
     out["top"] = [{"t": str(_meta[cand[i]]["t"])[:16], "score": round(s, 3),
                    "cos": round(float(sims[cand[i]]), 3), "via": "kw" if cand[i] in kw_set else "vec", "u": _meta[cand[i]]["u"][:120],
-                   "a": _meta[cand[i]]["a"][:80]} for i, s in ranked[:8]]
+                   "a": _meta[cand[i]]["a"][:80], "n": _next_u(cand[i])[:60]} for i, s in ranked[:8]]
     return out
