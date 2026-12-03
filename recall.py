@@ -51,6 +51,59 @@ def _content_len(text: str) -> int:
     return sum(1 for ch in t if (ch.isalnum() or "\u4e00" <= ch <= "\u9fff") and ch not in _FILLER_CH)
 
 
+# ---- 关键词兜底：她这句话里的实词（按字二元组自动切，不写死任何词）在旧聊天里出现过，就拉进候选一起重排 ----
+_META_WORDS = _re.compile(r"(记忆|召回|记得|忘记|忘了|能不能|可不可以|是不是|看到|知道|网关|窗口|怎么|什么|为什么|因为|所以|但是|可是|就是|然后|还是|我们|你们|他们|自己|一下|一个|这个|那个|现在|今天|刚才)")
+_kw_index: dict = {}
+_kw_n = -1
+
+
+def _bigrams(text: str) -> set:
+    t = _FILLER.sub(" ", str(text or "").lower())
+    out = set()
+    for run in _re.findall(r"[\u4e00-\u9fff]+", t):
+        for i in range(len(run) - 1):
+            out.add(run[i:i + 2])
+    for w in _re.findall(r"[a-z0-9]{3,}", t):
+        out.add(w)
+    return out
+
+
+def _ensure_kw():
+    global _kw_index, _kw_n
+    if _kw_n == len(_meta):
+        return
+    idx = {}
+    for j, c in enumerate(_meta):
+        for g in _bigrams(c["u"]):
+            idx.setdefault(g, []).append(j)
+    _kw_index, _kw_n = idx, len(_meta)
+
+
+def _kw_candidates(query: str, cutoff: str, exclude: set, limit: int) -> tuple[list, list]:
+    """返回 (候选下标, 用上的关键词)。只用少见的词（出现在不到 2% 片段里的），常见词自动忽略。"""
+    _ensure_kw()
+    n = max(1, len(_meta))
+    q = _META_WORDS.sub(" ", _FILLER.sub(" ", str(query or "")))
+    q = "".join(ch if ch not in _FILLER_CH else " " for ch in q)
+    score, used = {}, []
+    for g in _bigrams(q):
+        post = _kw_index.get(g)
+        if not post or len(post) > max(30, n * 0.02):
+            continue
+        used.append(g)
+        w = np.log(n / len(post))
+        for j in post:
+            score[j] = score.get(j, 0.0) + w
+    out = []
+    for j in sorted(score, key=lambda j: (-score[j], str(_meta[j]["t"]))):
+        if j in exclude or str(_meta[j]["t"])[:19] >= cutoff or _content_len(_meta[j]["u"]) < config.RECALL_MIN_DOC_CHARS:
+            continue
+        out.append(int(j))
+        if len(out) >= limit:
+            break
+    return out, used
+
+
 def _ensure_dir():
     os.makedirs(DATA_DIR, exist_ok=True)
 
@@ -351,6 +404,11 @@ async def apply(messages: list) -> tuple[list, dict | None]:
                 cand.append(int(j))
                 if len(cand) >= config.RECALL_TOPK:
                     break
+            kw, used = _kw_candidates(query, cutoff, set(cand), config.RECALL_KW_TOPK)
+            if kw:
+                rec["kw"] = used[:10]
+                rec["kw_add"] = len(kw)
+            cand += kw
             if not cand:
                 rec["skip"] = "无候选"
                 _sticky[key] = ""
@@ -410,9 +468,13 @@ async def test_query(query: str) -> dict:
             cand.append(int(j))
             if len(cand) >= config.RECALL_TOPK:
                 break
+        kw, used = _kw_candidates(query, cutoff, set(cand), config.RECALL_KW_TOPK)
+        out["kw"], out["kw_add"] = used[:10], len(kw)
+        kw_set = set(kw)
+        cand += kw
         ranked = await _rerank(client, query, [_doc_text(_meta[j]) for j in cand], timeout=10)
     ranked.sort(key=lambda x: -x[1])
     out["top"] = [{"t": str(_meta[cand[i]]["t"])[:16], "score": round(s, 3),
-                   "cos": round(float(sims[cand[i]]), 3), "u": _meta[cand[i]]["u"][:120],
+                   "cos": round(float(sims[cand[i]]), 3), "via": "kw" if cand[i] in kw_set else "vec", "u": _meta[cand[i]]["u"][:120],
                    "a": _meta[cand[i]]["a"][:80]} for i, s in ranked[:8]]
     return out

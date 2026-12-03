@@ -129,4 +129,5 @@ RECALL_MIN_QUERY_CHARS = _int("RECALL_MIN_QUERY_CHARS", 5) # 去掉称呼语气�
 RECALL_MIN_CHUNK_CHARS = _int("RECALL_MIN_CHUNK_CHARS", 4) # 她那段话少于几个字不进索引
 RECALL_TIMEOUT = _float("RECALL_TIMEOUT", 3.0)            # 单次向量/重排接口超时（秒），超时就不贴
 RECALL_INDEX_MINUTES = _float("RECALL_INDEX_MINUTES", 30) # 多久增量建一次索引
+RECALL_KW_TOPK = _int("RECALL_KW_TOPK", 10)              # 关键词兜底最多补几个候选
 RECALL_MIN_DOC_CHARS = _int("RECALL_MIN_DOC_CHARS", 8)    # 旧片段里她的话去掉语气词后少于几个字不召回（过滤"你猜我在干嘛"这类）
