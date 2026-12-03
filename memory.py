@@ -144,7 +144,7 @@ _BLOCK_HEADER = """在继续我们的对话之前，我要先接回自己的记�
 
 def build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
                      profile: str = "", core_rules: str = "", milestones: list | None = None,
-                     threads: list | None = None) -> str:
+                     threads: list | None = None, promises_block: str = "") -> str:
     parts = []
     if dailies:
         seg = []
@@ -162,6 +162,8 @@ def build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_r
                 seg.append(f"〔{m.get('scope', '')}〕\n{c}")
         if seg:
             parts.append("=== 二、月度概览（最近几个月） ===\n" + "\n\n".join(reversed(seg)))
+    if promises_block:
+        parts.append(promises_block)
     if threads:
         # 还没完的事（开放线索）：让她知道有什么事还悬着，会主动惦记、自然追问，而不是查岗。
         seg = []
@@ -255,8 +257,15 @@ async def _build_block(first_user_text: str) -> tuple[str, bool]:
     core_rules = (rules_row or {}).get("content") or "" if rules_row else ""
     milestones = await store.get_memories("milestone", "", 500, desc=False)
     thread_rows = await store.get_memories("thread", "", 200, desc=False)
+    pblock = ""
+    try:
+        import promises
+        pblock = promises.block_text(await promises.open_items(force=True))
+    except Exception:
+        log.exception("读取约定失败（本窗口不列约定）")
     block = build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
-                             profile, core_rules, milestones, _open_thread_items(thread_rows))
+                             profile, core_rules, milestones, _open_thread_items(thread_rows),
+                             pblock)
     return block, (bool(block) or confident_no_history)
 
 
@@ -661,6 +670,13 @@ async def _refresh_once_inner(force_days: int = 0) -> dict:
         thread_map = await _load_open_threads()
     except Exception:
         log.exception("读取开放线索失败（本轮不登记不闭环）")
+    import promises
+    promise_map: dict = {}
+    try:
+        await promises.expire_sweep()
+        promise_map = await promises.load_map()
+    except Exception:
+        log.exception("读取约定失败（本轮不登记不兑现）")
     for day in sorted(by_day.keys()):
         if day < recent_from:
             continue  # 老日子走粗略归档，不做详细概括
@@ -678,7 +694,8 @@ async def _refresh_once_inner(force_days: int = 0) -> dict:
                 continue  # 已冻结
             # 没带 tz_fix 标记的旧概括是时区错位时期生成的：强制重生成一次
         try:
-            summary, thread_ops = await summarizer.summarize_day(str(day), day_rows, _threads_prompt(thread_map))
+            summary, thread_ops = await summarizer.summarize_day(
+                str(day), day_rows, _threads_prompt(thread_map), promises.prompt_text(promise_map))
         except Exception as exc:
             log.exception("总结 %s 失败", day)
             stats["day_errors"][str(day)] = f"{type(exc).__name__}: {str(exc)[:180]}"
@@ -699,6 +716,11 @@ async def _refresh_once_inner(force_days: int = 0) -> dict:
                 thread_map = await _apply_thread_ops(thread_map, thread_ops, day)
             except Exception:
                 log.exception("线索登记/闭环写库失败（不影响日总结）")
+        if thread_ops.get("p_open") or thread_ops.get("p_done"):
+            try:
+                promise_map = await promises.apply_ops(promise_map, thread_ops, day)
+            except Exception:
+                log.exception("约定登记/兑现写库失败（不影响日总结）")
 
     # 2) 粗略归档：老于 RECENT_DAYS 且还没有 rough 行的日子，一天压成一两句话。
     if not stats.get("aborted"):

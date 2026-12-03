@@ -193,6 +193,8 @@ async def _day_material(date_str: str, rows: list, clip: int) -> str:
 
 _RE_THREAD_CLOSE = re.compile(r"^\[闭环\]\s*T(\d+)\s*$")
 _RE_THREAD_OPEN = re.compile(r"^\[线索\]\s*(.+)$")
+_RE_PROMISE_DONE = re.compile(r"^\[兑现\]\s*P(\d+)\s*$")
+_RE_PROMISE_OPEN = re.compile(r"^\[约定\]\s*(.+)$")
 
 
 def split_daily_threads(text: str) -> tuple[str, dict]:
@@ -203,8 +205,22 @@ def split_daily_threads(text: str) -> tuple[str, dict]:
     closed: list[str] = []
     opened: list[str] = []
     body: list[str] = []
+    p_open: list[list[str]] = []
+    p_done: list[str] = []
     for raw in (text or "").strip().splitlines():
         line = raw.strip()
+        m = _RE_PROMISE_DONE.match(line)
+        if m:
+            p_done.append("P" + m.group(1))
+            continue
+        m = _RE_PROMISE_OPEN.match(line)
+        if m:
+            parts = re.split(r"\s*[｜|]\s*", m.group(1).strip(), maxsplit=1)
+            desc = parts[0].strip()
+            when = parts[1].strip() if len(parts) > 1 else "无"
+            if desc:
+                p_open.append([desc[:80], when[:40]])
+            continue
         m = _RE_THREAD_CLOSE.match(line)
         if m:
             closed.append("T" + m.group(1))
@@ -216,10 +232,12 @@ def split_daily_threads(text: str) -> tuple[str, dict]:
                 opened.append(desc[:60])
             continue
         body.append(raw)
-    return "\n".join(body).strip(), {"opened": opened, "closed": closed}
+    return "\n".join(body).strip(), {"opened": opened, "closed": closed,
+                                      "p_open": p_open, "p_done": p_done}
 
 
-async def summarize_day(date_str: str, rows: list, open_threads: str = "") -> tuple[str, dict]:
+async def summarize_day(date_str: str, rows: list, open_threads: str = "",
+                        open_promises: str = "") -> tuple[str, dict]:
     """详细每日概括（最近3天用）。覆盖全天，别漏掉最晚时段。
 
     治"总结不完"三道保险：
@@ -233,7 +251,7 @@ async def summarize_day(date_str: str, rows: list, open_threads: str = "") -> tu
     """
     text = await _day_material(date_str, rows, clip=800)
     if not text.strip():
-        return "", {"opened": [], "closed": []}
+        return "", {"opened": [], "closed": [], "p_open": [], "p_done": []}
     base_prompt = prompts.DAILY_SUMMARY.format(
         user_label=config.USER_LABEL,
         ai_label=config.AI_LABEL,
@@ -241,6 +259,7 @@ async def summarize_day(date_str: str, rows: list, open_threads: str = "") -> tu
         max_chars=config.DAILY_MAX_CHARS,
         transcript=text,
         open_threads=(open_threads or "").strip() or "无",
+        open_promises=(open_promises or "").strip() or "无",
     )
     summary = ""
     try:

@@ -13,6 +13,7 @@ import hmac
 import json
 import logging
 import os
+import time
 from datetime import timedelta
 
 import httpx
@@ -26,6 +27,7 @@ import config
 import cost
 import memory
 import recall
+import promises
 import ob_client
 import rolling
 import store
@@ -198,6 +200,7 @@ async def chat_completions(request: Request):
         return JSONResponse({"error": {"message": "Invalid JSON"}}, status_code=400)
 
     messages = list(payload.get("messages") or [])
+    _activity["last"] = time.time()
     info = memory.analyze_messages(messages)
     xrec = _xray_base(payload, messages)
     if info["first_user"]:
@@ -225,6 +228,14 @@ async def chat_completions(request: Request):
             xrec["recall"] = {k: rrec.get(k) for k in ("injected", "chars", "skip", "error", "ms")}
     except Exception:
         log.exception("向量召回失败（本次不贴）")
+
+    # 约定提醒：到了说好的时候，贴在她这句话后面（和召回一样贴过原样贴回，保缓存）
+    try:
+        payload["messages"], prec = await promises.apply(messages, payload.get("messages") or messages)
+        if prec:
+            xrec["promise"] = prec
+    except Exception:
+        log.exception("约定提醒失败（本次不贴）")
 
     # 窗口内滚动压缩：上下文太长时压掉最老的一批，防止越聊越卡/超时断流
     try:
@@ -665,13 +676,44 @@ async def background_worker():
         await asyncio.sleep(max(600.0, config.REFRESH_HOURS * 3600.0))
 
 
+_activity = {"last": 0.0, "quiet_done": 0.0}
+
+
+async def quiet_worker():
+    """她安静超过 1 小时，就补跑一次总结，保证睡前刚说的约定在她醒来前已经记上。"""
+    if not config.AUTO_REFRESH:
+        return
+    while True:
+        await asyncio.sleep(300)
+        try:
+            last = _activity["last"]
+            if last and time.time() - last >= 3600 and _activity["quiet_done"] < last:
+                _activity["quiet_done"] = time.time()
+                stats = await memory.refresh_once(0)
+                log.info("安静补总结完成: %s", stats)
+        except Exception:
+            log.exception("安静补总结失败")
+
+
+async def admin_promises(request: Request):
+    if not _check_admin(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    scope = request.query_params.get("close") or ""
+    if scope:
+        return JSONResponse({"ok": await promises.close(scope)})
+    return JSONResponse({"promises": await promises.list_all()})
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
+    promises.load()
     task = asyncio.create_task(background_worker())
+    qtask = asyncio.create_task(quiet_worker())
     rtask = asyncio.create_task(recall.index_worker())
     yield
     task.cancel()
     rtask.cancel()
+    qtask.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
     # 关闭共享连接池
@@ -708,6 +750,7 @@ app = Starlette(routes=[
     Route("/admin/preview", admin_preview, methods=["GET"]),
     Route("/debug/xray", debug_xray, methods=["GET"]),
     Route("/admin/recall_log", admin_recall_log, methods=["GET"]),
+    Route("/admin/promises", admin_promises, methods=["GET", "POST"]),
     Route("/admin/cost", admin_cost, methods=["GET"]),
     Route("/admin/recall_test", admin_recall_test, methods=["GET"]),
     Route("/admin/recall_reindex", admin_recall_reindex, methods=["GET", "POST"]),
