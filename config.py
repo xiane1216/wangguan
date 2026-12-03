@@ -111,3 +111,21 @@ def supabase_ready() -> bool:
 
 def deepseek_ready() -> bool:
     return bool(DEEPSEEK_API_KEY)
+
+
+# ---- 向量召回（recall.py） ----
+RECALL_ENABLED = os.environ.get("RECALL_ENABLED", "1") == "1"
+SILICONFLOW_API_KEY = os.environ.get("SILICONFLOW_API_KEY", "").strip()
+SILICONFLOW_BASE_URL = os.environ.get("SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1").strip().rstrip("/")
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "BAAI/bge-m3").strip()
+RERANK_MODEL = os.environ.get("RERANK_MODEL", "BAAI/bge-reranker-v2-m3").strip()
+RECALL_DATA_DIR = os.environ.get("RECALL_DATA_DIR", "/app/data").strip()
+RECALL_MIN_SCORE = _float("RECALL_MIN_SCORE", 0.5)        # 重排分数门槛，过了才贴
+RECALL_MAX_HITS = _int("RECALL_MAX_HITS", 3)              # 最多贴几段
+RECALL_MAX_CHARS = _int("RECALL_MAX_CHARS", 600)          # 贴的总字数上限
+RECALL_TOPK = _int("RECALL_TOPK", 20)                     # 向量粗筛候选数
+RECALL_EXCLUDE_DAYS = _float("RECALL_EXCLUDE_DAYS", 3)    # 最近几天的不召回（已在近期记忆里）
+RECALL_MIN_QUERY_CHARS = _int("RECALL_MIN_QUERY_CHARS", 6) # 她这句话少于几个字就跳过
+RECALL_MIN_CHUNK_CHARS = _int("RECALL_MIN_CHUNK_CHARS", 4) # 她那段话少于几个字不进索引
+RECALL_TIMEOUT = _float("RECALL_TIMEOUT", 3.0)            # 单次向量/重排接口超时（秒），超时就不贴
+RECALL_INDEX_MINUTES = _float("RECALL_INDEX_MINUTES", 30) # 多久增量建一次索引

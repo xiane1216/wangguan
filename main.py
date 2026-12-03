@@ -24,6 +24,7 @@ from starlette.routing import Route
 
 import config
 import memory
+import recall
 import ob_client
 import rolling
 import store
@@ -215,6 +216,14 @@ async def chat_completions(request: Request):
                      wkey, len(block), info["assistant_count"])
     _xray.append(xrec)
     del _xray[:-10]
+
+    # 向量召回：只贴在最新一条用户消息后面，贴过的下一轮原样贴回（不破坏前缀缓存）
+    try:
+        payload["messages"], rrec = await recall.apply(payload.get("messages") or messages)
+        if rrec:
+            xrec["recall"] = {k: rrec.get(k) for k in ("injected", "chars", "skip", "error", "ms")}
+    except Exception:
+        log.exception("向量召回失败（本次不贴）")
 
     # 窗口内滚动压缩：上下文太长时压掉最老的一批，防止越聊越卡/超时断流
     try:
@@ -567,6 +576,37 @@ async def debug_xray(request: Request):
     return JSONResponse({"recent": _xray}, headers={"Cache-Control": "no-store"})
 
 
+async def admin_recall_log(request: Request):
+    if not _check_admin(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    try:
+        limit = int(request.query_params.get("limit", "100"))
+    except Exception:
+        limit = 100
+    return JSONResponse({"status": recall.status(), "log": recall.read_log(max(1, min(limit, 1000)))},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def admin_recall_test(request: Request):
+    if not _check_admin(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    q = request.query_params.get("q", "").strip()
+    if not q:
+        return JSONResponse({"error": "缺少 ?q="}, status_code=400)
+    try:
+        return JSONResponse(await recall.test_query(q))
+    except Exception as exc:
+        return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+
+
+async def admin_recall_reindex(request: Request):
+    if not _check_admin(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    full = request.query_params.get("full") == "1"
+    asyncio.create_task(recall.build_index(full))
+    return JSONResponse({"started": True, "full": full, **recall.status()})
+
+
 # ---- 后台任务 ----
 
 async def background_worker():
@@ -591,8 +631,10 @@ async def background_worker():
 @contextlib.asynccontextmanager
 async def lifespan(app):
     task = asyncio.create_task(background_worker())
+    rtask = asyncio.create_task(recall.index_worker())
     yield
     task.cancel()
+    rtask.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
     # 关闭共享连接池
@@ -628,6 +670,9 @@ app = Starlette(routes=[
     Route("/admin/memory_edit", admin_memory_edit, methods=["POST"]),
     Route("/admin/preview", admin_preview, methods=["GET"]),
     Route("/debug/xray", debug_xray, methods=["GET"]),
+    Route("/admin/recall_log", admin_recall_log, methods=["GET"]),
+    Route("/admin/recall_test", admin_recall_test, methods=["GET"]),
+    Route("/admin/recall_reindex", admin_recall_reindex, methods=["GET", "POST"]),
 ], lifespan=lifespan)
 
 
