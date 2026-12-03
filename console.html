@@ -159,6 +159,7 @@ dialog h3{font-size:18px;margin-bottom:16px}
     <button class="nav-btn" data-p="tools">🛠 工具</button>
     <button class="nav-btn" data-p="xray">🔍 诊断</button>
     <button class="nav-btn" data-p="chat">💬 对话测试</button>
+    <button class="nav-btn" data-p="cost">花费</button>
   </nav>
 
   <!-- 状态 -->
@@ -311,6 +312,18 @@ dialog h3{font-size:18px;margin-bottom:16px}
       <button class="btn sm" onclick="loadXray()">刷新</button>
     </div>
     <div id="xrayView"></div>
+  </div>
+
+  <!-- 花费 -->
+  <div class="panel" id="p-cost">
+    <div class="card">
+      <h2>今天花了 <span class="badge">每 10 秒自动刷新</span></h2>
+      <div class="stat-grid" id="costStats"><div class="muted">连接后显示</div></div>
+      <p class="muted" id="costSplit" style="margin-top:10px"></p>
+      <p class="muted" style="margin-top:6px">按 DeepSeek 官方价：工作日 9–12、14–18 点高峰全价，其余时段、周末和法定节假日全天半价。</p>
+    </div>
+    <div class="card"><h2>每一条</h2><div id="costList"></div></div>
+    <div class="card"><h2>最近 7 天</h2><div id="costDays" class="muted" style="line-height:2"></div></div>
   </div>
 
   <!-- 对话测试 -->
@@ -623,6 +636,34 @@ async function loadXray(){
     $('xrayView').innerHTML=items.reverse().map(r=>`<div class="xray-item"><div class="ts">${r.ts||''} · ${r.model||''} · ${r.stream?'stream':'non-stream'}</div><div class="mono">${esc(JSON.stringify({msgs:r.n_messages,chars:r.total_message_chars,reasoning:r.reasoning_messages+'/'+r.reasoning_chars+'c',tools:r.tools_count+'/'+r.tools_chars+'c',injected:r.injected_block_chars!=null?(r.injected_block_chars+'c'):'-',messages:r.messages?.map(m=>({role:m.role,chars:m.chars}))},null,0))}</div></div>`).join('');
   }catch(e){$('xrayView').innerHTML='<div class="muted" style="color:var(--red)">'+e.message+'</div>'}
 }
+
+// 花费
+const WD='日一二三四五六';
+function yuan(v,n){return '¥'+(+v||0).toFixed(n)}
+function fmtN(v){return (+v||0).toLocaleString('en-US')}
+async function loadCost(){
+  try{
+    const d=await api('/admin/cost?days=7&limit=60');
+    const days=d.days||{};const keys=Object.keys(days);
+    const today=new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
+    const t=days[today]||{n:0,yuan:0,peak_yuan:0,idle_yuan:0,hit_rate:null,by_kind:{}};
+    const peak=d.now_period==='peak';
+    $('costStats').innerHTML=`<div class="stat"><div class="stat-label">今日合计</div><div class="stat-value">${yuan(t.yuan,3)}</div></div>
+<div class="stat"><div class="stat-label">今日条数</div><div class="stat-value">${t.n}</div></div>
+<div class="stat"><div class="stat-label">缓存命中率</div><div class="stat-value">${t.hit_rate==null?'-':(t.hit_rate*100).toFixed(1)+'%'}</div></div>
+<div class="stat"><div class="stat-label">现在是</div><div class="stat-value" style="color:${peak?'#d96969':'#4aa06e'}">${peak?'高峰':'闲时'}</div><div class="muted">${esc(d.now_why||'')}</div></div>`;
+    const kinds=Object.entries(t.by_kind||{}).filter(([k])=>k!=='聊天').map(([k,v])=>` · ${esc(k)} ${yuan(v,3)}`).join('');
+    $('costSplit').innerHTML=`高峰 ${yuan(t.peak_yuan,3)} · 闲时 ${yuan(t.idle_yuan,3)}${kinds}`;
+    const rows=d.recent||[];
+    $('costList').innerHTML=rows.length?rows.map(r=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;margin-bottom:8px;background:var(--bg2);border:1.5px solid var(--border);border-radius:12px">
+<div><div style="font-weight:700">${esc(r.ts.slice(5,16))} ${esc(r.kind)} <span class="tag ${r.period==='peak'?'red':'green'}">${r.period==='peak'?'高峰':'闲时'}</span></div>
+<div class="muted">命中 ${fmtN(r.hit)} · 未命中 ${fmtN(r.miss)} · 输出 ${fmtN(r.out)}</div></div>
+<div style="font-weight:800;white-space:nowrap">${yuan(r.yuan,4)}</div></div>`).join(''):'<div class="muted">还没有记录，发一条消息就有了</div>';
+    $('costDays').innerHTML=keys.length?keys.map(k=>{const x=days[k];const w=WD[new Date(Date.parse(k+'T12:00:00+08:00')).getUTCDay()];return `${k.slice(5)} 周${w} ${yuan(x.yuan,3)}（${x.n} 条）`}).join('<br>'):'暂无';
+  }catch(e){$('costList').innerHTML='<div class="muted" style="color:var(--red)">'+esc(e.message)+'</div>'}
+}
+setInterval(()=>{if(document.getElementById('p-cost').classList.contains('on')&&!document.hidden)loadCost()},10000);
+document.querySelector('.nav-btn[data-p="cost"]').addEventListener('click',loadCost);
 
 // chat
 let chatMsgs=[];
