@@ -346,7 +346,7 @@ async def apply(messages: list) -> tuple[list, dict | None]:
             order = np.argsort(-sims)
             cand = []
             for j in order[: config.RECALL_TOPK * 10]:
-                if str(_meta[j]["t"])[:19] >= cutoff or _content_len(_meta[j]["u"]) < config.RECALL_MIN_QUERY_CHARS:
+                if str(_meta[j]["t"])[:19] >= cutoff or _content_len(_meta[j]["u"]) < config.RECALL_MIN_DOC_CHARS:
                     continue
                 cand.append(int(j))
                 if len(cand) >= config.RECALL_TOPK:
@@ -405,7 +405,7 @@ async def test_query(query: str) -> dict:
         sims = (_vecs @ qv).astype(np.float32)
         cand = []
         for j in np.argsort(-sims)[: config.RECALL_TOPK * 10]:
-            if str(_meta[j]["t"])[:19] >= cutoff or _content_len(_meta[j]["u"]) < config.RECALL_MIN_QUERY_CHARS:
+            if str(_meta[j]["t"])[:19] >= cutoff or _content_len(_meta[j]["u"]) < config.RECALL_MIN_DOC_CHARS:
                 continue
             cand.append(int(j))
             if len(cand) >= config.RECALL_TOPK:
