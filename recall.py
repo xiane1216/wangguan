@@ -40,6 +40,16 @@ _lock = asyncio.Lock()
 
 MARK = "【网关翻出的旧聊天片段"
 
+import re as _re
+_FILLER = _re.compile(r"(daddy|爸爸|宝宝|宝贝|老公|哈哈+|嘿嘿+|嘻嘻+|呜呜+|对了|好的|好吧|好呀|好哒|知道了|QAQ|qaq)", _re.I)
+_FILLER_CH = set("嗯啊呀哦哈嘿呢吧吗嘛惹哇噢唔诶欸哎哼嘻呜咦喔嗷耶啦咯么了的")
+
+
+def _content_len(text: str) -> int:
+    """去掉称呼、语气词、标点、表情后还剩多少有内容的字。"""
+    t = _FILLER.sub("", str(text or ""))
+    return sum(1 for ch in t if (ch.isalnum() or "\u4e00" <= ch <= "\u9fff") and ch not in _FILLER_CH)
+
 
 def _ensure_dir():
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -183,7 +193,7 @@ def _chunks_from_rows(rows: list) -> tuple[list, str]:
             continue
         if role == "user":
             if cur_a:
-                chunks.append({"t": cur_t, "u": _clip(" ".join(cur_u), 300), "a": _clip(" ".join(cur_a), 200)})
+                chunks.append({"t": cur_t, "e": last_ts_of_chunk, "u": _clip(" ".join(cur_u), 300), "a": _clip(" ".join(cur_a), 200)})
                 done_ts = last_ts_of_chunk
                 cur_u, cur_a = [], []
             if not cur_u:
@@ -196,7 +206,7 @@ def _chunks_from_rows(rows: list) -> tuple[list, str]:
         # 最后一段的回复可能还没说完；只有已经过去 1 小时才收
         last = memory._parse_walltime(last_ts_of_chunk)
         if last and memory._now().replace(tzinfo=None) - last > timedelta(hours=1):
-            chunks.append({"t": cur_t, "u": _clip(" ".join(cur_u), 300), "a": _clip(" ".join(cur_a), 200)})
+            chunks.append({"t": cur_t, "e": last_ts_of_chunk, "u": _clip(" ".join(cur_u), 300), "a": _clip(" ".join(cur_a), 200)})
             done_ts = last_ts_of_chunk
     chunks = [c for c in chunks if len(c["u"]) >= config.RECALL_MIN_CHUNK_CHARS]
     return chunks, done_ts
@@ -217,7 +227,7 @@ async def build_index(full: bool = False) -> dict:
         _state["error"] = ""
         t0 = time.time()
         try:
-            after = "" if full else (_state.get("last_ts") or "")
+            after = "" if full else (_state.get("last_ts") or (_meta[-1].get("e", "") if _meta else ""))
             rows = await store.fetch_chats_after(after)
             if after:
                 rows = [r for r in rows if str(r.get("created_at") or "") > after]
@@ -233,6 +243,7 @@ async def build_index(full: bool = False) -> dict:
                     _vecs = v if _vecs is None else np.vstack([_vecs, v])
                     _meta.extend(part)
                     added += len(part)
+                    _state["last_ts"] = part[-1].get("e") or _state.get("last_ts", "")
                     if added % 1024 == 0:
                         _save_index()
                         log.info("召回索引进度 %d/%d", added, len(chunks))
@@ -300,14 +311,17 @@ async def apply(messages: list) -> tuple[list, dict | None]:
     if not (config.RECALL_ENABLED and config.SILICONFLOW_API_KEY):
         return messages, None
     msgs = list(messages)
-    # 1) 先把以前贴过的原样贴回（保缓存）
+    # 1) 先把以前贴过的原样贴回（保缓存）；同时记下这个窗口里已经贴过的内容，避免重复召回
     last_user = None
+    already = ""
     for i, m in enumerate(msgs):
         if m.get("role") == "user":
             last_user = i
             k = _msg_key(m)
             if k in _sticky and _sticky[k]:
                 msgs[i] = _append(m, _sticky[k])
+                if i != len(msgs) - 1:
+                    already += _sticky[k]
     # 2) 最新一条必须是 user（工具调用中间轮不召回）
     if last_user is None or last_user != len(msgs) - 1:
         return msgs, None
@@ -319,7 +333,7 @@ async def apply(messages: list) -> tuple[list, dict | None]:
         return msgs, None
     query = memory._text_of(orig.get("content")).strip()
     rec = {"ts": memory._now().isoformat(timespec="seconds"), "query": _clip(query, 200)}
-    if len(query.replace(" ", "")) < config.RECALL_MIN_QUERY_CHARS:
+    if _content_len(query) < config.RECALL_MIN_QUERY_CHARS:
         rec["skip"] = "太短"
         _write_log(rec)
         return msgs, rec
@@ -331,8 +345,8 @@ async def apply(messages: list) -> tuple[list, dict | None]:
             sims = (_vecs @ qv).astype(np.float32)
             order = np.argsort(-sims)
             cand = []
-            for j in order[: config.RECALL_TOPK * 4]:
-                if str(_meta[j]["t"])[:19] >= cutoff:
+            for j in order[: config.RECALL_TOPK * 10]:
+                if str(_meta[j]["t"])[:19] >= cutoff or _content_len(_meta[j]["u"]) < config.RECALL_MIN_QUERY_CHARS:
                     continue
                 cand.append(int(j))
                 if len(cand) >= config.RECALL_TOPK:
@@ -353,6 +367,10 @@ async def apply(messages: list) -> tuple[list, dict | None]:
             if s < config.RECALL_MIN_SCORE or len(hits) >= config.RECALL_MAX_HITS:
                 break
             h = _meta[cand[i]]
+            if f"{config.USER_LABEL}：{h['u']}｜" in already:
+                rec.setdefault("dup", 0)
+                rec["dup"] += 1
+                continue
             size = len(h["u"]) + len(h["a"])
             if total + size > config.RECALL_MAX_CHARS and hits:
                 break
@@ -374,16 +392,27 @@ async def apply(messages: list) -> tuple[list, dict | None]:
 
 
 async def test_query(query: str) -> dict:
-    """控制台/排查用：只看会召回什么，不写贴片缓存。"""
+    """控制台/排查用：按真实规则看会召回什么，不写贴片缓存。"""
     if _vecs is None:
         return {"error": "索引还没建好", **status()}
+    out = {"query": query, "min_score": config.RECALL_MIN_SCORE, "content_len": _content_len(query)}
+    if out["content_len"] < config.RECALL_MIN_QUERY_CHARS:
+        out["skip"] = "太短/全是语气词"
+        return out
+    cutoff = (memory._now().replace(tzinfo=None) - timedelta(days=config.RECALL_EXCLUDE_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     async with httpx.AsyncClient() as client:
         qv = (await _embed(client, [query], timeout=10))[0].astype(np.float16)
         sims = (_vecs @ qv).astype(np.float32)
-        cand = [int(j) for j in np.argsort(-sims)[: config.RECALL_TOPK]]
+        cand = []
+        for j in np.argsort(-sims)[: config.RECALL_TOPK * 10]:
+            if str(_meta[j]["t"])[:19] >= cutoff or _content_len(_meta[j]["u"]) < config.RECALL_MIN_QUERY_CHARS:
+                continue
+            cand.append(int(j))
+            if len(cand) >= config.RECALL_TOPK:
+                break
         ranked = await _rerank(client, query, [_doc_text(_meta[j]) for j in cand], timeout=10)
     ranked.sort(key=lambda x: -x[1])
-    return {"query": query, "min_score": config.RECALL_MIN_SCORE,
-            "top": [{"t": str(_meta[cand[i]]["t"])[:16], "score": round(s, 3),
-                     "cos": round(float(sims[cand[i]]), 3), "u": _meta[cand[i]]["u"][:120],
-                     "a": _meta[cand[i]]["a"][:80]} for i, s in ranked[:8]]}
+    out["top"] = [{"t": str(_meta[cand[i]]["t"])[:16], "score": round(s, 3),
+                   "cos": round(float(sims[cand[i]]), 3), "u": _meta[cand[i]]["u"][:120],
+                   "a": _meta[cand[i]]["a"][:80]} for i, s in ranked[:8]]
+    return out
