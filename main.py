@@ -28,6 +28,7 @@ import cost
 import memory
 import recall
 import promises
+import worker_notes
 import ob_client
 import rolling
 import store
@@ -237,6 +238,12 @@ async def chat_completions(request: Request):
     except Exception:
         log.exception("约定提醒失败（本次不贴）")
 
+    # 打工AI 的小纸条：有新报告就贴在她这句话后面（贴过原样贴回，保缓存）
+    try:
+        payload["messages"] = worker_notes.apply(messages, payload.get("messages") or messages)
+    except Exception:
+        log.exception("打工小纸条失败（本次不贴）")
+
     # 窗口内滚动压缩：上下文太长时压掉最老的一批，防止越聊越卡/超时断流
     try:
         payload["messages"] = await rolling.compress(
@@ -256,11 +263,14 @@ async def chat_completions(request: Request):
     client = _get_shared_client()  # 复用全局连接池，不新建不关闭
 
     if not want_stream:
+        worker_notes.begin()
         try:
             r = await client.post(target, headers=headers, json=payload)
         except Exception as exc:
+            worker_notes.end()
             log.exception("上游请求失败")
             return JSONResponse({"error": {"message": f"上游请求失败: {type(exc).__name__}"}}, status_code=502)
+        worker_notes.end()
         try:
             if r.status_code < 400:
                 crec = cost.record(model_name, (r.json() or {}).get("usage") or {}, "聊天", started)
@@ -305,6 +315,7 @@ async def chat_completions(request: Request):
                 await queue.put(_DONE)
 
         pump_task = asyncio.create_task(pump())
+        worker_notes.begin()
         try:
             while True:
                 try:
@@ -321,6 +332,7 @@ async def chat_completions(request: Request):
                 yield item
         finally:
             pump_task.cancel()
+            worker_notes.end()
         # 不 close 客户端：全局复用，留给下一个请求
 
     return StreamingResponse(relay(), media_type="text/event-stream",
@@ -707,6 +719,7 @@ async def admin_promises(request: Request):
 @contextlib.asynccontextmanager
 async def lifespan(app):
     promises.load()
+    worker_notes.load()
     task = asyncio.create_task(background_worker())
     qtask = asyncio.create_task(quiet_worker())
     rtask = asyncio.create_task(recall.index_worker())
