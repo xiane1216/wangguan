@@ -315,10 +315,13 @@ async def apply(orig_messages: list, messages: list) -> tuple[list, dict | None]
     for it in due:
         it["remind_count"] = int(it.get("remind_count") or 0) + 1
         it["reminded_at"] = stamp
+        # 提醒过一次就算兑现（她 2026-12-06 要求）：提醒已经贴进那句话里，不再重复提
+        it.update(status="done", closed=now.date().isoformat(), closed_by="reminded")
         try:
             await _save(it)
         except Exception:
             log.exception("更新约定提醒次数失败")
+    _cache["ts"] = 0.0
     log.info("约定提醒：%s", [it["content"][:30] for it in due])
     return msgs, {"reminded": [it["content"] for it in due], "gap_h": gap}
 
