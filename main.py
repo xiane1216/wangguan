@@ -655,6 +655,29 @@ async def admin_work(request: Request):
             d = _j.load(f)
     except Exception:
         d = {"now": None, "events": [], "days": []}
+    # 打工的花费：打工AI 记原始 usage，这里按同一张价目表算钱
+    await cost.ensure_holidays(cost.datetime.now(cost.TZ).year)
+    today = cost.datetime.now(cost.TZ).date()
+    by_day: dict = {}
+    try:
+        with open(os.path.join(config.RECALL_DATA_DIR, "worker_cost.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = _j.loads(line)
+                    when = cost.datetime.strptime(r["ts"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=cost.TZ)
+                    if (today - when.date()).days >= 7:
+                        continue
+                    c = cost.compute(r.get("model") or "deepseek-flash", r.get("usage") or {}, when)
+                    x = by_day.setdefault(r["ts"][:10], {"n": 0, "yuan": 0.0, "hit": 0, "miss": 0})
+                    x["n"] += 1; x["yuan"] += c["yuan"]; x["hit"] += c["hit"]; x["miss"] += c["miss"]
+                except Exception:
+                    continue
+    except FileNotFoundError:
+        pass
+    for x in by_day.values():
+        x["yuan"] = round(x["yuan"], 5)
+        x["hit_rate"] = round(x["hit"] / (x["hit"] + x["miss"]), 4) if x["hit"] + x["miss"] else None
+    d["cost"] = {"days": dict(sorted(by_day.items(), reverse=True))}
     return JSONResponse(d, headers={"Cache-Control": "no-store"})
 
 

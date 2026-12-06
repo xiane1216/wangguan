@@ -342,6 +342,9 @@ dialog h3{font-size:18px;margin-bottom:16px}
     <div class="card"><h2>现在 <span class="badge" id="wkWhen">-</span></h2>
       <div class="wk-now"><span class="wk-dot" id="wkDot"></span><span id="wkNow">连接后显示</span></div>
       <p class="muted" id="wkNowSub" style="margin-top:8px"></p></div>
+    <div class="card"><h2>打工的花费</h2>
+      <div class="stat-grid" id="wkCost"><div class="muted">连接后显示</div></div>
+      <div id="wkCostDays" class="muted" style="line-height:2;margin-top:10px"></div></div>
     <div class="card"><h2>工作日记 <span class="badge">只记变化、要求和结果</span></h2>
       <div id="wkList"><div class="muted">暂无</div></div>
       <p class="muted" style="margin-top:10px">平常查了没事的不记。当天按条记，过了零点合成一两句。</p></div>
@@ -726,6 +729,13 @@ async function loadWork(){
     const n=d.now;
     if(n){$('wkDot').className='wk-dot'+(n.ok?'':' bad');$('wkNow').textContent=n.ok?'一切正常':'有情况';$('wkNowSub').textContent=n.text||'';$('wkWhen').textContent='打工的最后一次查看 '+(n.ts||'').slice(5)}
     const today=new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
+    const cd=(d.cost||{}).days||{};const ct=cd[today]||{n:0,yuan:0,hit_rate:null};
+    const wk=Object.values(cd).reduce((a,x)=>a+(+x.yuan||0),0);
+    $('wkCost').innerHTML=`<div class="stat"><div class="stat-label">今日</div><div class="stat-value">${yuan(ct.yuan,4)}</div></div>
+<div class="stat"><div class="stat-label">今日调用</div><div class="stat-value">${ct.n}</div></div>
+<div class="stat"><div class="stat-label">缓存命中率</div><div class="stat-value">${ct.hit_rate==null?'-':(ct.hit_rate*100).toFixed(1)+'%'}</div></div>
+<div class="stat"><div class="stat-label">近 7 天</div><div class="stat-value">${yuan(wk,3)}</div></div>`;
+    $('wkCostDays').innerHTML=Object.keys(cd).map(k=>`${k.slice(5)} ${yuan(cd[k].yuan,4)}（${cd[k].n} 次）`).join('<br>');
     const byDay={};(d.events||[]).forEach(e=>{const k=e.ts.slice(0,10);(byDay[k]=byDay[k]||[]).push(e)});
     const cls={'要求':'ask','变化':'','结果':'green'};
     let h='';
