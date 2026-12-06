@@ -258,7 +258,6 @@ async def _build_block(first_user_text: str) -> tuple[str, bool]:
     rules_row = await store.get_memory("core_rules", "")
     core_rules = (rules_row or {}).get("content") or "" if rules_row else ""
     milestones = await store.get_memories("milestone", "", 500, desc=False)
-    thread_rows = await store.get_memories("thread", "", 200, desc=False)
     pblock = ""
     try:
         import promises
@@ -266,7 +265,7 @@ async def _build_block(first_user_text: str) -> tuple[str, bool]:
     except Exception:
         log.exception("读取约定失败（本窗口不列约定）")
     block = build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
-                             profile, core_rules, milestones, _open_thread_items(thread_rows),
+                             profile, core_rules, milestones, [],
                              pblock)
     return block, (bool(block) or confident_no_history)
 
@@ -332,8 +331,7 @@ async def build_preview(first_user_hint: str = "") -> dict:
     rules_row = await store.get_memory("core_rules", "")
     core_rules = (rules_row or {}).get("content") or "" if rules_row else ""
     milestones = await store.get_memories("milestone", "", 500, desc=False)
-    thread_rows = await store.get_memories("thread", "", 200, desc=False)
-    open_threads = _open_thread_items(thread_rows)
+    open_threads = []  # 开放线索已停用（2026-12-06，她要省输入 token）
     block = build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
                              profile, core_rules, milestones, open_threads)
     return {
@@ -667,11 +665,7 @@ async def _refresh_once_inner(force_days: int = 0) -> dict:
     # 1) 详细每日概括：只做最近 RECENT_DAYS 天（含今天）
     recent_from = today - timedelta(days=config.RECENT_DAYS - 1)
     # 开放线索随每日总结顺带登记/闭环（一次调用两用）；当天闭环/新增即时生效，后续天用最新清单
-    thread_map: dict = {}
-    try:
-        thread_map = await _load_open_threads()
-    except Exception:
-        log.exception("读取开放线索失败（本轮不登记不闭环）")
+    thread_map: dict = {}  # 开放线索已停用（2026-12-06）：不登记不注入，旧数据留库不删
     import promises
     promise_map: dict = {}
     try:
@@ -820,8 +814,7 @@ async def _refresh_once_inner(force_days: int = 0) -> dict:
             log.exception("清理过期每日概括失败")
 
     # 6) 线索反刍：每周一次，对照最近一周总结批量补漏闭环 + 超期休眠
-    if not stats.get("aborted"):
-        await _thread_review(today, stats)
+    # 已停用（2026-12-06）
 
     return await _finish_refresh(stats)
 
