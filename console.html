@@ -176,6 +176,11 @@ dialog h3{font-size:18px;margin-bottom:16px}
   <!-- 记忆 -->
   <div class="panel" id="p-memory">
     <div class="card">
+      <h2>🤝 约定与待办 <span class="badge" id="promiseBadge">—</span></h2>
+      <p class="muted" style="margin-bottom:10px">日总结里拆出来的约定。到点、睡醒后、她提到某件事、或放了两天没兑现时，网关会悄悄提醒他。已经兑现的点「兑现」划掉。</p>
+      <div id="promisesView" class="muted">尚未加载</div>
+    </div>
+    <div class="card">
       <h2>📅 近期每日（日） <span class="badge" id="dailyBadge">—</span></h2>
       <div id="dailiesView" class="muted">尚未加载</div>
     </div>
@@ -187,15 +192,6 @@ dialog h3{font-size:18px;margin-bottom:16px}
       <h2>⭐ 粗略归档（重要度） <span class="badge" id="roughBadge">—</span></h2>
       <p class="muted" style="margin-bottom:10px">每天的粗略归档，带重要度评分（1-5）。5 分 = 宝宝提出的对待方式要求 / 重大披露 / 重大转折，月度归档时会完整保留细节不压缩；4 分 = 约定决定；3 分以下会被正常压缩。老数据没有评分的显示为 3。</p>
       <div id="roughsView" class="muted">尚未加载</div>
-    </div>
-    <div class="card">
-      <h2>🧵 还没完的事（约定 · 线索） <span class="badge" id="threadBadge">—</span></h2>
-      <p class="muted" style="margin-bottom:10px">每天刷新时从日总结里自动登记「聊了但还没下文」的事，随开窗注入（他会主动惦记追问）。进行中的超过 14 天没新进展会自动沉底（不再注入）；哪件事其实已经说过了，点右侧「了结」手动闭环。</p>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px"><b style="font-size:14px">🤝 约定与待办</b><span class="badge" id="promiseBadge">—</span></div>
-      <p class="muted" style="margin-bottom:10px;font-size:12px">日总结里拆出来的约定，到点、睡醒后、她提到某件事、或放了两天没兑现时，网关会悄悄提醒他。已经兑现的点「兑现」划掉。</p>
-      <div id="promisesView" class="muted" style="margin-bottom:14px">尚未加载</div>
-      <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px"><b style="font-size:14px">💭 惦记的事</b></div>
-      <div id="threadsView" class="muted">尚未加载</div>
     </div>
     <div class="card">
       <h2>🍂 季度概览（季） <span class="badge" id="quarterlyBadge">—</span></h2>
@@ -432,7 +428,6 @@ async function loadMemory(){
     $('rulesView').textContent=d.core_rules||'(还没有约定契约，去工具页点「拉取核心准则订桶」)';
     _ms=d.milestones||[];renderMilestones(_ms);
     renderRoughs(d.roughs);
-    _th=d.threads||[];renderThreads(_th);
     loadPromises();
     renderMemoryList('dailiesView','dailyBadge',d.recent_daily,'date');
     renderMemoryList('monthliesView','monthlyBadge',d.monthlies,'scope');
