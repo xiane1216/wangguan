@@ -645,6 +645,19 @@ async def admin_recall_test(request: Request):
         return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
 
 
+async def admin_work(request: Request):
+    """打工的工作日记（打工AI 写在 data/work_diary.json）。"""
+    if not _check_admin(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    try:
+        import json as _j
+        with open(os.path.join(config.RECALL_DATA_DIR, "work_diary.json"), encoding="utf-8") as f:
+            d = _j.load(f)
+    except Exception:
+        d = {"now": None, "events": [], "days": []}
+    return JSONResponse(d, headers={"Cache-Control": "no-store"})
+
+
 async def admin_cost(request: Request):
     """花费记录：每条请求的 token 与钱（按官方价、高峰/空闲/法定节假日），以及按天汇总。"""
     if not _check_admin(request):
@@ -765,6 +778,7 @@ app = Starlette(routes=[
     Route("/admin/recall_log", admin_recall_log, methods=["GET"]),
     Route("/admin/promises", admin_promises, methods=["GET", "POST"]),
     Route("/admin/cost", admin_cost, methods=["GET"]),
+    Route("/admin/work", admin_work, methods=["GET"]),
     Route("/admin/recall_test", admin_recall_test, methods=["GET"]),
     Route("/admin/recall_reindex", admin_recall_reindex, methods=["GET", "POST"]),
 ], lifespan=lifespan)

@@ -135,6 +135,16 @@ dialog h3{font-size:18px;margin-bottom:16px}
 #p-memory>.card>h2{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}
 #p-memory>.card.fold>h2{margin-bottom:0}
 #p-memory>.card.fold>*:not(h2){display:none}
+.wk-now{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:700}
+.wk-dot{width:10px;height:10px;border-radius:50%;background:var(--green);box-shadow:0 0 8px var(--green)}
+.wk-dot.bad{background:var(--red);box-shadow:0 0 8px var(--red)}
+.wk-day{font-size:13px;font-weight:700;color:var(--accent-deep);margin:14px 0 8px}
+.wk-day:first-child{margin-top:0}
+.wk-item{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;margin-bottom:8px;background:var(--bg2);border:1.5px solid var(--border);border-radius:12px;font-size:14px;line-height:1.6}
+.wk-item .tm{color:var(--muted);font-size:12px;white-space:nowrap;padding-top:2px}
+.wk-item .tag{white-space:nowrap}
+.wk-sum{padding:10px 12px;margin-bottom:8px;background:var(--surface2);border:1.5px solid var(--border2);border-radius:12px;font-size:14px;line-height:1.6}
+.tag.ask{color:#9a6fd1;border-color:rgba(201,167,232,.5);background:#f6effd}
 .fold-arrow{margin-left:auto;font-size:13px;color:var(--accent-deep);padding:2px 8px;border-radius:10px;background:var(--surface2)}
 </style>
 </head>
@@ -160,6 +170,7 @@ dialog h3{font-size:18px;margin-bottom:16px}
     <button class="nav-btn" data-p="xray">🔍 诊断</button>
     <button class="nav-btn" data-p="chat">💬 对话测试</button>
     <button class="nav-btn" data-p="cost">花费</button>
+    <button class="nav-btn" data-p="work">工作</button>
   </nav>
 
   <!-- 状态 -->
@@ -324,6 +335,16 @@ dialog h3{font-size:18px;margin-bottom:16px}
     </div>
     <div class="card"><h2>每一条</h2><div id="costList"></div></div>
     <div class="card"><h2>最近 7 天</h2><div id="costDays" class="muted" style="line-height:2"></div></div>
+  </div>
+
+  <!-- 工作 -->
+  <div class="panel" id="p-work">
+    <div class="card"><h2>现在 <span class="badge" id="wkWhen">-</span></h2>
+      <div class="wk-now"><span class="wk-dot" id="wkDot"></span><span id="wkNow">连接后显示</span></div>
+      <p class="muted" id="wkNowSub" style="margin-top:8px"></p></div>
+    <div class="card"><h2>工作日记 <span class="badge">只记变化、要求和结果</span></h2>
+      <div id="wkList"><div class="muted">暂无</div></div>
+      <p class="muted" style="margin-top:10px">平常查了没事的不记。当天按条记，过了零点合成一两句。</p></div>
   </div>
 
   <!-- 对话测试 -->
@@ -697,6 +718,25 @@ async function loadCost(){
 }
 setInterval(()=>{if(document.getElementById('p-cost').classList.contains('on')&&!document.hidden)loadCost()},10000);
 document.querySelector('.nav-btn[data-p="cost"]').addEventListener('click',loadCost);
+
+// 工作
+async function loadWork(){
+  try{
+    const d=await api('/admin/work');
+    const n=d.now;
+    if(n){$('wkDot').className='wk-dot'+(n.ok?'':' bad');$('wkNow').textContent=n.ok?'一切正常':'有情况';$('wkNowSub').textContent=n.text||'';$('wkWhen').textContent='打工的最后一次查看 '+(n.ts||'').slice(5)}
+    const today=new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
+    const byDay={};(d.events||[]).forEach(e=>{const k=e.ts.slice(0,10);(byDay[k]=byDay[k]||[]).push(e)});
+    const cls={'要求':'ask','变化':'','结果':'green'};
+    let h='';
+    Object.keys(byDay).sort().reverse().forEach(k=>{
+      h+=`<div class="wk-day">${k===today?'今天 ':''}${k.slice(5)}</div>`+byDay[k].slice().reverse().map(e=>`<div class="wk-item"><span class="tm">${esc(e.ts.slice(11,16))}</span><span class="tag ${cls[e.type]||''}">${esc(e.type)}</span><span>${esc(e.text)}</span></div>`).join('');
+    });
+    (d.days||[]).slice().reverse().forEach(x=>{h+=`<div class="wk-day">${esc(x.date.slice(5))}</div><div class="wk-sum">${esc(x.text)}</div>`});
+    $('wkList').innerHTML=h||'<div class="muted">还没有记录</div>';
+  }catch(e){$('wkList').innerHTML='<div class="muted" style="color:var(--red)">'+esc(e.message)+'</div>'}
+}
+document.querySelector('.nav-btn[data-p="work"]').addEventListener('click',loadWork);
 
 // chat
 let chatMsgs=[];
