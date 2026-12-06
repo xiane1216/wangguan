@@ -189,8 +189,12 @@ dialog h3{font-size:18px;margin-bottom:16px}
       <div id="roughsView" class="muted">尚未加载</div>
     </div>
     <div class="card">
-      <h2>🧵 还没完的事（开放线索） <span class="badge" id="threadBadge">—</span></h2>
+      <h2>🧵 还没完的事（约定 · 线索） <span class="badge" id="threadBadge">—</span></h2>
       <p class="muted" style="margin-bottom:10px">每天刷新时从日总结里自动登记「聊了但还没下文」的事，随开窗注入（他会主动惦记追问）。进行中的超过 14 天没新进展会自动沉底（不再注入）；哪件事其实已经说过了，点右侧「了结」手动闭环。</p>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px"><b style="font-size:14px">🤝 约定与待办</b><span class="badge" id="promiseBadge">—</span></div>
+      <p class="muted" style="margin-bottom:10px;font-size:12px">日总结里拆出来的约定，到点、睡醒后、她提到某件事、或放了两天没兑现时，网关会悄悄提醒他。已经兑现的点「兑现」划掉。</p>
+      <div id="promisesView" class="muted" style="margin-bottom:14px">尚未加载</div>
+      <div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px"><b style="font-size:14px">💭 惦记的事</b></div>
       <div id="threadsView" class="muted">尚未加载</div>
     </div>
     <div class="card">
@@ -429,6 +433,7 @@ async function loadMemory(){
     _ms=d.milestones||[];renderMilestones(_ms);
     renderRoughs(d.roughs);
     _th=d.threads||[];renderThreads(_th);
+    loadPromises();
     renderMemoryList('dailiesView','dailyBadge',d.recent_daily,'date');
     renderMemoryList('monthliesView','monthlyBadge',d.monthlies,'scope');
     renderMemoryList('quarterliesView','quarterlyBadge',d.quarterlies,'scope');
@@ -474,6 +479,39 @@ function renderThreads(list){
       ${btn}
     </div>`;
   }).join('');
+}
+var _pr=[];
+async function loadPromises(){
+  try{const d=await api('/admin/promises');_pr=d.promises||[];renderPromises(_pr)}
+  catch(e){const v=$('promisesView');if(v)v.textContent='加载失败: '+e.message}
+}
+function renderPromises(list){
+  const v=$('promisesView');if(!v)return;
+  if(!list||!list.length){v.innerHTML='<span class="muted">(还没有约定)</span>';$('promiseBadge').textContent='0 条';return}
+  const st=x=>x.status||'open';
+  const openN=list.filter(x=>st(x)==='open').length;
+  $('promiseBadge').textContent=openN+' 未兑现';
+  const grey='background:var(--bg2);color:var(--muted)';
+  const badge=s=>s==='open'?'<span class="tag green">未兑现</span>':(s==='done'?`<span class="tag" style="${grey}">已兑现</span>`:`<span class="tag" style="${grey}">已作废</span>`);
+  const sorted=[...list].sort((a,b)=>(st(a)==='open'?0:1)-(st(b)==='open'?0:1)||(b.scope||'').localeCompare(a.scope||''));
+  v.innerHTML=sorted.slice(0,40).map(x=>{
+    const s=esc(x.scope||''),c=esc((x.content||'').replace(/\n/g,' ')),d=(x.opened||'').slice(5)||'?';
+    const when=esc(x.label||'');
+    const btn=st(x)==='open'?`<button class="btn sm" style="padding:3px 10px;font-size:12px" onclick="closePromise('${s}')">兑现</button>`:'';
+    return `<div style="display:flex;gap:10px;align-items:flex-start;padding:9px 12px;margin-bottom:8px;background:var(--bg2);border:1.5px solid var(--border);border-radius:12px;${st(x)!=='open'?'opacity:.55':''}">
+      <span class="muted mono" style="white-space:nowrap;font-size:12px;align-self:center">${d}</span>
+      <span style="flex:1;font-size:13px;line-height:1.55">${c}${when?`<br><span class="muted" style="font-size:12px">⏰ ${when}</span>`:''}</span>
+      ${badge(st(x))}
+      ${btn}
+    </div>`;
+  }).join('');
+}
+async function closePromise(scope){
+  if(!confirm('标记为「已兑现」？之后网关不会再提醒这条。'))return;
+  const x=_pr.find(y=>y.scope===scope);if(!x)return;
+  const prev=x.status;x.status='done';renderPromises(_pr);
+  try{const d=await api('/admin/promises?close='+encodeURIComponent(scope),{method:'POST'});if(!d.ok)throw new Error('未找到')}
+  catch(e){x.status=prev;renderPromises(_pr);alert('操作失败，已恢复: '+e.message)}
 }
 var _th=[],_ms=[];
 async function closeThread(scope){
