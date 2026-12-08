@@ -28,6 +28,7 @@ import cost
 import memory
 import recall
 import promises
+import patrol
 import worker_notes
 import ob_client
 import rolling
@@ -758,11 +759,13 @@ async def lifespan(app):
     worker_notes.load()
     task = asyncio.create_task(background_worker())
     qtask = asyncio.create_task(quiet_worker())
+    ptask = asyncio.create_task(patrol.worker(_activity))
     rtask = asyncio.create_task(recall.index_worker())
     yield
     task.cancel()
     rtask.cancel()
     qtask.cancel()
+    ptask.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
     # 关闭共享连接池

@@ -55,6 +55,7 @@ WINDOW_TTL_HOURS = _float("WINDOW_TTL_HOURS", 2.0)       # 空闲窗口多久后
 # 注意：必须明显大于 App 心跳间隔。心跳是闲置期间唯一给窗口续命的请求，
 # 60 分钟心跳 + 1 小时过期线 = 每次心跳都刚好过期几秒 → 每次都重拼块 → 缓存全灭。
 AUTO_REFRESH = os.environ.get("AUTO_REFRESH", "0") == "1"  # 是否启用后台自动刷新（默认关闭，用 UI 手动触发）
+PATROL_MINUTES = _float("PATROL_MINUTES", 30)  # 约定巡查间隔（分钟）：聊天中途新说的约定不等日总结；0=关闭
 
 # ---- bugfix 新增参数 ----
 ROUGH_MAX_TOKENS = _int("ROUGH_MAX_TOKENS", 8000)          # 粗略归档 max_tokens（原 1200 会被推理烧光导致空正文）

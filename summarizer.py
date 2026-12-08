@@ -48,7 +48,8 @@ def _clean(text: str) -> str:
     return text.strip()
 
 
-async def _chat(messages: list, max_tokens: int, temperature: float, strict_full: bool = False) -> str:
+async def _chat(messages: list, max_tokens: int, temperature: float, strict_full: bool = False,
+                kind: str = "后台总结") -> str:
     if not config.deepseek_ready():
         raise RuntimeError("DEEPSEEK_API_KEY 未配置")
     payload = {
@@ -86,7 +87,7 @@ async def _chat(messages: list, max_tokens: int, temperature: float, strict_full
                 raise RuntimeError(f"DeepSeek 返回错误: {str(data['error'])[:300]}")
             try:
                 import cost
-                cost.record(str(payload.get("model") or ""), data.get("usage") or {}, "后台总结")
+                cost.record(str(payload.get("model") or ""), data.get("usage") or {}, kind)
             except Exception:
                 pass
             message = ((data.get("choices") or [{}])[0]).get("message") or {}

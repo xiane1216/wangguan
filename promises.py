@@ -100,8 +100,68 @@ async def _save(it: dict):
     await store.set_memory(KIND, it["scope"], it["content"], meta)
 
 
-async def apply_ops(pmap: dict, ops: dict, day: date) -> dict:
-    """把 [兑现]/[约定] 写库，返回最新编号表。"""
+DUP_RECENT_DAYS = 3         # 去重时回看几天内登记过的（含已兑现/已提醒/作废的）
+DUP_DUE_HOURS = 13          # 两条都有具体时间时，相差多少小时以内算同一件（容忍上午/下午看错）
+
+_reg_lock = None
+
+
+def _due_dt(it: dict):
+    if it.get("type") != "at":
+        return None
+    try:
+        return datetime.strptime(str(it.get("due") or "")[:16], "%Y-%m-%d %H:%M")
+    except Exception:
+        return None
+
+
+def is_duplicate(desc: str, w: dict, existing: list[dict]) -> dict | None:
+    """日总结和巡查共用的去重：描述相似（字符二元组）且时间对得上 → 同一件事。
+
+    时间对得上：两条都有具体到点时间时相差 ≤ DUP_DUE_HOURS；任一条没有具体时间就只看描述。
+    existing 里应包含未兑现的全部 + 近几天登记过的（含已兑现/提醒过/作废），
+    这样巡查已经提醒并划掉的，晚到的日总结不会再登记一遍。"""
+    nd = _due_dt(w)
+    for old in existing:
+        if not memory._thread_similar(desc, old.get("content", "")):
+            continue
+        od = _due_dt(old)
+        if nd and od and abs((nd - od).total_seconds()) > DUP_DUE_HOURS * 3600:
+            continue
+        return old
+    return None
+
+
+async def dedup_pool(day: date, pmap: dict | None = None) -> list[dict]:
+    """去重参照：未兑现的全部 + DUP_RECENT_DAYS 天内登记过的任何状态。"""
+    pool = list((pmap or {}).values())
+    try:
+        rows = await _all_rows()
+    except Exception:
+        rows = []
+    for r in rows:
+        if (r.get("status") or "open") == "open":
+            pool.append(r)
+            continue
+        try:
+            if abs((day - date.fromisoformat(str(r.get("opened", ""))[:10])).days) <= DUP_RECENT_DAYS:
+                pool.append(r)
+        except Exception:
+            pass
+    return pool
+
+
+async def apply_ops(pmap: dict, ops: dict, day: date, source: str = "日总结") -> dict:
+    """把 [兑现]/[约定] 写库，返回最新编号表。日总结和约定巡查都走这里（同一把锁、同一套去重）。"""
+    global _reg_lock
+    import asyncio
+    if _reg_lock is None:
+        _reg_lock = asyncio.Lock()
+    async with _reg_lock:
+        return await _apply_ops_locked(pmap, ops, day, source)
+
+
+async def _apply_ops_locked(pmap: dict, ops: dict, day: date, source: str) -> dict:
     today = memory._now().date().isoformat()
     for pid in ops.get("p_done", []):
         it = pmap.pop(pid, None)
@@ -110,33 +170,31 @@ async def apply_ops(pmap: dict, ops: dict, day: date) -> dict:
         it.update(status="done", closed=today)
         await _save(it)
         log.info("约定兑现 %s：%s", pid, it["content"][:40])
-    try:
-        recent = await _all_rows()
-    except Exception:
-        recent = []
-    seen = [it["content"] for it in pmap.values()]
-    for r in recent:
-        try:
-            if (day - date.fromisoformat(str(r.get("opened", ""))[:10])).days <= 3:
-                seen.append(r["content"])
-        except Exception:
-            pass
+    pool = await dedup_pool(day, pmap)
     for desc, when in ops.get("p_open", []):
-        if any(memory._thread_similar(desc, old) for old in seen):
-            log.info("约定去重跳过：%s", desc[:40])
+        w = parse_when(when)
+        dup = is_duplicate(desc, w, pool)
+        if dup:
+            log.info("约定去重跳过（%s）：%s ≈ %s", source, desc[:40], dup.get("content", "")[:40])
             continue
-        seen.append(desc)
         nums = [int(k[1:]) for k in pmap if k[1:].isdigit()]
         n = (max(nums) + 1) if nums else 1
-        w = parse_when(when)
         it = {"scope": f"p-{day.isoformat()}-{int(time.time() * 1000) % 100000000}",
               "content": desc, "status": "open", "opened": day.isoformat(),
-              "remind_count": 0, "reminded_at": "", **w}
+              "remind_count": 0, "reminded_at": "", "source": source, **w}
         await _save(it)
+        pool.append(it)
         pmap[f"P{n}"] = it
-        log.info("新约定 P%d：%s ｜ %s", n, desc, w.get("label"))
+        log.info("新约定 P%d（%s）：%s ｜ %s", n, source, desc, w.get("label"))
+        await asyncio_sleep_ms()
     _cache["ts"] = 0.0
     return pmap
+
+
+async def asyncio_sleep_ms():
+    """scope 用毫秒时间戳，同一批连续登记时错开 2ms 防撞。"""
+    import asyncio
+    await asyncio.sleep(0.002)
 
 
 async def expire_sweep():
