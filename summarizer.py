@@ -134,20 +134,23 @@ def _hard_cap(text: str, max_chars: int) -> str:
     return cut
 
 
-def transcript(rows: list, max_messages: int = 400, clip: int = 2000) -> str:
+def transcript(rows: list, max_messages: int = 400, clip: int = 2000, stamps=None) -> str:
     """把聊天记录转成「[时间] 角色: 内容」纯文本（原文摘录用，零加工）。
 
     注意：rows 按时间升序。日总结要覆盖全天，必须取"最近 max_messages 条"（rows[-max_messages:]），
     不能取 rows[:max_messages]（那样会把最新的消息丢掉）。"""
     picked = rows[-max_messages:] if len(rows) > max_messages else rows
+    off = len(rows) - len(picked)
     out = []
-    for r in picked:
+    for idx, r in enumerate(picked):
         role = r.get("role")
         if role not in ("user", "assistant"):
             continue
         who = config.USER_LABEL if role == "user" else config.AI_LABEL
         ts = str(r.get("created_at") or "").replace("T", " ")
         hm = ts[11:16] if len(ts) >= 16 else ""
+        if stamps is not None:
+            hm = stamps.get(idx + off, "")  # 滚动摘要：用网关记录的「月-日 时:分」
         prefix = f"[{hm}] " if hm else ""
         out.append(f"{prefix}{who}: {_clip(r.get('content'), clip)}")
     return "\n".join(out)
@@ -506,9 +509,9 @@ async def merge_longterm(existing: str, rough_texts: list) -> str:
     )
 
 
-async def summarize_rollup(rows: list) -> str:
+async def summarize_rollup(rows: list, stamps=None) -> str:
     """把窗口内被裁掉的早期消息压成滚动摘要（第一人称，防幻觉）。"""
-    text = transcript(rows, max_messages=200, clip=800)
+    text = transcript(rows, max_messages=200, clip=800, stamps=stamps or {})
     if not text.strip():
         return ""
     prompt = prompts.ROLLUP.format(
