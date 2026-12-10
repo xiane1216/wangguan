@@ -267,6 +267,13 @@ async def _build_block(first_user_text: str) -> tuple[str, bool]:
     block = build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
                              profile, core_rules, milestones, [],
                              pblock)
+    try:
+        import hark_diary
+        hb = hark_diary.block_text()
+        if hb and block:
+            block = block + "\n\n" + hb
+    except Exception:
+        log.exception("读取「我和 Hark」失败（本窗口不列）")
     return block, (bool(block) or confident_no_history)
 
 

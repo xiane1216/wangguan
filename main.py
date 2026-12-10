@@ -31,6 +31,7 @@ import promises
 import patrol
 import worker_notes
 import hark_inbox
+import hark_diary
 import ob_client
 import rolling
 import store
@@ -814,7 +815,18 @@ async def hark_inbox_ack(request: Request):
     except Exception:
         body = {}
     ids = [str(x) for x in (body.get("ids") or [])]
-    return JSONResponse({"ok": True, "acked": hark_inbox.ack(ids)})
+    n = hark_inbox.ack(ids)
+    if n:
+        hark_diary.schedule_refresh()
+    return JSONResponse({"ok": True, "acked": n})
+
+
+async def admin_hark_diary(request: Request):
+    if not _check_admin(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    if request.method == "POST" or request.query_params.get("refresh"):
+        return JSONResponse(await hark_diary.refresh())
+    return JSONResponse({"entries": hark_diary.all_entries(), "block": hark_diary.block_text()})
 
 
 app = Starlette(routes=[
@@ -822,6 +834,7 @@ app = Starlette(routes=[
     Route("/admin/status", admin_status, methods=["GET"]),
     Route("/admin/hark_say", admin_hark_say, methods=["POST"]),
     Route("/admin/hark_list", admin_hark_list, methods=["GET"]),
+    Route("/admin/hark_diary", admin_hark_diary, methods=["GET", "POST"]),
     Route("/hark/inbox", hark_inbox_get, methods=["GET"]),
     Route("/hark/inbox/ack", hark_inbox_ack, methods=["POST"]),
     Route("/console", console, methods=["GET"]),
