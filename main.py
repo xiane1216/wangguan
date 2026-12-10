@@ -30,6 +30,7 @@ import recall
 import promises
 import patrol
 import worker_notes
+import hark_inbox
 import ob_client
 import rolling
 import store
@@ -779,9 +780,50 @@ async def console(_: Request):
     return FileResponse("console.html", media_type="text/html")
 
 
+# ---- Hark 信箱 ----
+async def admin_hark_say(request: Request):
+    if not _check_admin(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    text = (body.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"error": "text 为空"}, status_code=400)
+    return JSONResponse({"ok": True, "item": hark_inbox.put(text)})
+
+
+async def admin_hark_list(request: Request):
+    if not _check_admin(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return JSONResponse({"items": hark_inbox.all_items()})
+
+
+async def hark_inbox_get(request: Request):
+    if not _check_gateway(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return JSONResponse({"items": hark_inbox.pending()})
+
+
+async def hark_inbox_ack(request: Request):
+    if not _check_gateway(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    ids = [str(x) for x in (body.get("ids") or [])]
+    return JSONResponse({"ok": True, "acked": hark_inbox.ack(ids)})
+
+
 app = Starlette(routes=[
     Route("/", index, methods=["GET"]),
     Route("/admin/status", admin_status, methods=["GET"]),
+    Route("/admin/hark_say", admin_hark_say, methods=["POST"]),
+    Route("/admin/hark_list", admin_hark_list, methods=["GET"]),
+    Route("/hark/inbox", hark_inbox_get, methods=["GET"]),
+    Route("/hark/inbox/ack", hark_inbox_ack, methods=["POST"]),
     Route("/console", console, methods=["GET"]),
     Route("/models", models_endpoint, methods=["GET"]),
     Route("/v1/models", models_endpoint, methods=["GET"]),
