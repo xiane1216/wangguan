@@ -117,7 +117,21 @@ async def _chat(messages: list, max_tokens: int, temperature: float, strict_full
     )
 
 
-def _clip(s: str, n: int) -> str:
+def _clip(s, n: int) -> str:
+    # 带图/表情包的消息 content 是列表（多段），只取文字段，图片记作［图片］
+    if isinstance(s, list):
+        parts = []
+        for p in s:
+            if isinstance(p, dict):
+                if p.get("type") == "text":
+                    parts.append(str(p.get("text") or ""))
+                elif p.get("type") in ("image_url", "image", "input_image"):
+                    parts.append("［图片］")
+            elif isinstance(p, str):
+                parts.append(p)
+        s = " ".join(x for x in parts if x)
+    elif not isinstance(s, str):
+        s = str(s or "")
     s = (s or "").strip()
     return s if len(s) <= n else s[:n] + "…(过长已截断)"
 
