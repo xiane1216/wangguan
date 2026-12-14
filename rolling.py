@@ -8,8 +8,13 @@ DeepSeek 思考链一长就超时断流（报 stream was reset: PROTOCOL_ERROR�
 - 只保留最近 ROLLING_KEEP 条原文；
 - 摘要按窗口缓存，只对新出现的部分增量总结，不重复烧 token；
 - 总结失败（上游抖动等）则退化为纯截断，绝不阻塞转发；
-- 一旦请求里出现非 system/user/assistant 的消息（如 tool 调用），
-  说明有工具调用链，不做压缩、原样透传，保证透传承诺不破。
+- 有工具调用也照常压：工具链整组处理，切点只落在宝宝的消息上，不会拆断；
+- 只在最后一条是宝宝的新消息时才推进切点；他正在调工具的那一串沿用上次切点，
+  保证同一轮里前后请求一致、思考链原样回传；
+- 批量压：超过 ROLLING_TRIGGER 条才压一次，一次压到约 ROLLING_KEEP 条，
+  之间只在末尾追加，前缀不变，缓存命中；
+- 摘要超过 ROLLING_SUMMARY_MAX 字时，在压缩那一轮顺便把摘要本身再压一遍；
+- 切点和摘要存盘（data/rolling_state.json），网关重启不重压。
 """
 import hashlib
 import json
@@ -24,8 +29,10 @@ import summarizer
 
 log = logging.getLogger(__name__)
 
-# window_key -> {"summary": str, "compressed": int, "ts": float}
+# window_key -> {"summary": str, "cut": int, "fp": str, "ts": float}
 _rolling: dict = {}
+_STATE_PATH = os.path.join(getattr(config, "RECALL_DATA_DIR", "") or "/app/data", "rolling_state.json")
+_state_loaded = False
 _MAX_CACHE = 100
 _TALK_ROLES = ("user", "assistant")
 
@@ -98,33 +105,71 @@ def _mark_seen(talk) -> dict:
         return {}
 
 
+
 def _key(system_text: str, first_user: str) -> str:
     """滚动摘要缓存键：只用第一条用户消息（对话锚点），不掺 system 文本。
-
-    原因：App 的心跳和正常聊天共用同一段对话历史（first_user 相同），但 system
-    是两套（心跳版多一段「## 规则」）。system 参与键时，聊天和心跳各自养了一份
-    独立摘要、各自总结：心跳触发时发现自己那份落后于聊天进度 → 现场重补摘要 →
-    提示词变化 → DeepSeek 前缀缓存全 miss（"不回复触发心跳就全 miss"的根因）。
-    键与 memory._window_key 对齐后，聊天把摘要更新到最新，心跳直接复用，
-    不再重补、不再 miss。摘要内容/触发条件/保留条数全部不变。
-    """
+    聊天和心跳共用一份摘要，心跳直接复用，不重补、不 miss。"""
     return hashlib.sha256((first_user or "").encode("utf-8")).hexdigest()[:16]
 
 
-def _split(messages):
-    """拆成 (system 消息列表, 参与压缩的 user/assistant 消息列表)。"""
-    systems, talk = [], []
-    for m in messages or []:
+def _state_load():
+    global _state_loaded
+    if _state_loaded:
+        return
+    _state_loaded = True
+    try:
+        with open(_STATE_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            _rolling.update(d)
+    except Exception:
+        pass
+
+
+def _state_save():
+    try:
+        while len(_rolling) > _MAX_CACHE:
+            oldest = min(_rolling, key=lambda k: _rolling[k].get("ts", 0))
+            _rolling.pop(oldest)
+        tmp = _STATE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(_rolling, f, ensure_ascii=False)
+        os.replace(tmp, _STATE_PATH)
+    except Exception:
+        log.exception("保存滚动摘要状态失败（不影响转发）")
+
+
+def _fp(talk, cut: int) -> str:
+    """切点前那段历史的指纹：她删消息/改历史时指纹变，摘要作废重来。
+    只取每条前 200 字，网关贴在消息末尾的召回/小纸条不影响。"""
+    h = hashlib.sha256()
+    for m in talk[:cut]:
+        h.update(str(m.get("role")).encode())
+        h.update(_text(m.get("content"))[:200].encode("utf-8"))
+        h.update(b"\x00")
+    return h.hexdigest()[:20]
+
+
+def _rows_for_summary(rows):
+    """工具调用转成一句话给摘要看；工具返回结果不进摘要。"""
+    out = []
+    for m in rows:
         role = m.get("role")
-        if role == "system":
-            systems.append(m)
-        elif role in _TALK_ROLES:
-            talk.append(m)
-    return systems, talk
+        if role == "user":
+            out.append(m)
+        elif role == "assistant":
+            txt = _text(m.get("content")).strip()
+            names = [((c or {}).get("function") or {}).get("name") for c in (m.get("tool_calls") or [])]
+            names = [n for n in names if n]
+            if names:
+                txt = (txt + "\n" if txt else "") + "（我用了工具：" + "、".join(names) + "）"
+            if txt:
+                out.append({"role": "assistant", "content": txt})
+    return out
 
 
 async def _summarize(rows, stamps=None) -> str:
-    """把一批消息压成一段滚动摘要；失败返回空串（由调用方退化为纯截断）。"""
+    """把一批消息压成一段滚动摘要；失败返回空串。"""
     try:
         return await summarizer.summarize_rollup(rows, stamps)
     except Exception:
@@ -132,63 +177,83 @@ async def _summarize(rows, stamps=None) -> str:
         return ""
 
 
-async def compress(messages, system_text: str, first_user: str) -> list:
-    """返回压缩后的 messages。未超阈值或不可压缩时原样返回（对象不变）。"""
-    if not config.ROLLING_TRIGGER:
-        return messages
+async def _shrink(summary: str) -> str:
+    try:
+        return await summarizer.shrink_rollup(summary)
+    except Exception:
+        log.exception("滚动摘要再压缩失败（保留原摘要）")
+        return ""
 
-    # 有 tool 等特殊消息时不压缩，保透传，避免打断工具调用链
-    for m in messages or []:
-        if m.get("role") not in ("system", "user", "assistant"):
-            return messages
 
-    systems, talk = _split(messages)
-    stamps = _mark_seen(talk)
-    if len(talk) <= config.ROLLING_TRIGGER:
-        return messages
-
-    keep = max(1, config.ROLLING_KEEP)
-    compress_count = len(talk) - keep
-    if compress_count <= 0:
-        return messages
-
-    key = _key(system_text, first_user)
-    now = time.time()
-    cache = _rolling.get(key)
-
-    summary = ""
-    if cache and cache.get("compressed", 0) >= compress_count:
-        # 这批老消息已经压过，直接复用，不重复烧 token
-        summary = cache.get("summary") or ""
-        cache["ts"] = now
-    else:
-        prev_summary = (cache.get("summary") or "") if cache else ""
-        prev_count = cache.get("compressed", 0) if cache else 0
-        new_rows = talk[prev_count:compress_count]
-        row_stamps = {i - prev_count: s for i, s in stamps.items() if prev_count <= i < compress_count}
-        new_summary = await _summarize(new_rows, row_stamps)
-        if new_summary and row_stamps:
-            ts = [row_stamps[i] for i in sorted(row_stamps)]
-            span = ts[0] if ts[0] == ts[-1] else f"{ts[0]} 至 {ts[-1]}"
-            new_summary = f"〔{span}〕\n{new_summary}"
-        if prev_summary and new_summary:
-            summary = prev_summary + "\n\n" + new_summary
-        elif new_summary:
-            summary = new_summary
-        else:
-            summary = prev_summary
-        _rolling[key] = {"summary": summary, "compressed": compress_count, "ts": now}
-        if len(_rolling) > _MAX_CACHE:
-            oldest = min(_rolling, key=lambda k: _rolling[k]["ts"])
-            _rolling.pop(oldest)
-
-    kept = talk[-keep:]
+def _assemble(systems, talk, cut: int, summary: str) -> list:
     new_messages = list(systems)
     if summary.strip():
         block = (
-            "【本窗口更早的对话摘要（网关自动压缩，用于延续上下文，非原文；〔〕和文中的月-日 时:分是事情实际发生的时间）】\n"
+            "【我记得的，刚才更早一点我们聊过的（是我的回忆，不是原话；〔〕和月-日 时:分是事情真正发生的时间）】\n"
             + summary.strip()
         )
         new_messages.append({"role": "system", "content": block})
-    new_messages.extend(kept)
+    new_messages.extend(talk[cut:])
     return new_messages
+
+
+async def compress(messages, system_text: str, first_user: str) -> list:
+    """返回压缩后的 messages。未超阈值时原样返回（对象不变）。"""
+    if not config.ROLLING_TRIGGER:
+        return messages
+
+    systems, talk = [], []
+    for m in messages or []:
+        (systems if m.get("role") == "system" else talk).append(m)
+
+    # 时间戳：每次都记，保证宝宝每条消息第一次出现的时间不丢
+    ua_idx = [i for i, m in enumerate(talk) if m.get("role") in _TALK_ROLES]
+    ua_stamps = _mark_seen([talk[i] for i in ua_idx])
+    stamps_talk = {ua_idx[j]: v for j, v in ua_stamps.items()}
+
+    _state_load()
+    key = _key(system_text, first_user)
+    st = _rolling.get(key) or {}
+    cut = int(st.get("cut", 0) or 0)
+    summary = st.get("summary") or ""
+    # 历史被改过（删消息、换窗口复用同开头等）：作废，下次她发消息时重压
+    if cut and (cut >= len(talk) or talk[cut].get("role") != "user" or st.get("fp") != _fp(talk, cut)):
+        cut, summary = 0, ""
+        _rolling.pop(key, None)
+
+    last_is_user = bool(talk) and talk[-1].get("role") == "user"
+    keep = max(1, config.ROLLING_KEEP)
+    if last_is_user and len(talk) - cut > config.ROLLING_TRIGGER:
+        # 新切点：剩下至少 keep 条、且落在宝宝消息上的最靠后位置
+        new_cut = max((i for i in range(cut + 1, len(talk) - keep + 1)
+                       if talk[i].get("role") == "user"), default=cut)
+        if new_cut > cut:
+            seg = talk[cut:new_cut]
+            rows, row_stamps = [], {}
+            for i, m in enumerate(seg):
+                r = _rows_for_summary([m])
+                if r:
+                    if (cut + i) in stamps_talk:
+                        row_stamps[len(rows)] = stamps_talk[cut + i]
+                    rows.extend(r)
+            new_summary = await _summarize(rows, row_stamps)
+            if new_summary:
+                if row_stamps:
+                    ts = [row_stamps[i] for i in sorted(row_stamps)]
+                    span = ts[0] if ts[0] == ts[-1] else f"{ts[0]} 至 {ts[-1]}"
+                    new_summary = f"〔{span}〕\n{new_summary}"
+                summary = (summary + "\n\n" + new_summary) if summary else new_summary
+                if len(summary) > config.ROLLING_SUMMARY_MAX:
+                    shorter = await _shrink(summary)
+                    if shorter and len(shorter) < len(summary):
+                        summary = shorter
+                cut = new_cut
+                _rolling[key] = {"summary": summary, "cut": cut, "fp": _fp(talk, cut), "ts": time.time()}
+                _state_save()
+            # 摘要失败：不推进切点、不丢内容，下次她发消息再试
+
+    if cut <= 0:
+        return messages
+    if key in _rolling:
+        _rolling[key]["ts"] = time.time()
+    return _assemble(systems, talk, cut, summary)

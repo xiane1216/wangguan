@@ -63,9 +63,11 @@ NEW_WINDOW_REDETECT_SECONDS = _float("NEW_WINDOW_REDETECT_SECONDS", 300)  # 缓�
 CUR_WINDOW_MAX_AGE_HOURS = _float("CUR_WINDOW_MAX_AGE_HOURS", 6.0)        # 定位"当前窗口"时只看最近 N 小时的 user 消息（防陈年问候语误匹配）
 
 # ---- 窗口内滚动压缩（治"越聊越卡"） ----
-ROLLING_TRIGGER = _int("ROLLING_TRIGGER", 40)          # user/assistant 消息超过多少条开始压缩（0=关闭滚动压缩）
+ROLLING_TRIGGER = _int("ROLLING_TRIGGER", 120)         # 约50轮压一次；user/assistant 消息超过多少条开始压缩（0=关闭滚动压缩）
 ROLLING_KEEP = _int("ROLLING_KEEP", 20)                # 压缩后保留最近多少条原文
-ROLLUP_MAX_TOKENS = _int("ROLLUP_MAX_TOKENS", 3000)    # 单次滚动摘要输出上限
+ROLLING_BATCH_MAX = _int("ROLLING_BATCH_MAX", 3000)      # 每次压 100 来条，新摘要最多多少字
+ROLLING_SUMMARY_MAX = _int("ROLLING_SUMMARY_MAX", 20000)    # 滚动摘要超过多少字就在压缩那轮再压一遍
+ROLLUP_MAX_TOKENS = _int("ROLLUP_MAX_TOKENS", 8000)    # 单次滚动摘要输出上限
 
 # ---- 记忆分层（日/月/季/年）字数与 token 上限 ----
 DAILY_MAX_CHARS = _int("DAILY_MAX_CHARS", 2500)        # 每日概括字数上限（软约束，写进提示词）

@@ -532,7 +532,21 @@ async def summarize_rollup(rows: list, stamps=None) -> str:
         user_label=config.USER_LABEL,
         ai_label=config.AI_LABEL,
         transcript=text,
+        max_chars=config.ROLLING_BATCH_MAX,
     )
+    return await _chat(
+        [{"role": "user", "content": prompt}],
+        config.ROLLUP_MAX_TOKENS,
+        config.SUMMARY_TEMPERATURE,
+    )
+
+
+async def shrink_rollup(summary: str) -> str:
+    """滚动摘要太长时再压一遍（只用摘要里已有内容）。"""
+    if not (summary or "").strip():
+        return ""
+    prompt = prompts.ROLLUP_SHRINK.format(user_label=config.USER_LABEL, summary=summary.strip(),
+                                          max_chars=config.ROLLING_SUMMARY_MAX // 2)
     return await _chat(
         [{"role": "user", "content": prompt}],
         config.ROLLUP_MAX_TOKENS,
