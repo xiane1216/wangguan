@@ -28,6 +28,7 @@ import cost
 import memory
 import recall
 import promises
+import study
 import patrol
 import worker_notes
 import hark_inbox
@@ -240,6 +241,14 @@ async def chat_completions(request: Request):
             xrec["promise"] = prec
     except Exception:
         log.exception("约定提醒失败（本次不贴）")
+
+    # 学习睡醒提示：睡醒后第一句贴一句「帮她定今天计划」（和约定提醒一样贴过原样贴回，不碰 system 块）
+    try:
+        payload["messages"], shint = await study.wake_hint(messages, payload.get("messages") or messages)
+        if shint:
+            xrec["study_hint"] = True
+    except Exception:
+        log.exception("学习睡醒提示失败（本次不贴）")
 
     # 打工AI 的小纸条：有新报告就贴在她这句话后面（贴过原样贴回，保缓存）
     try:
@@ -755,9 +764,36 @@ async def admin_promises(request: Request):
     return JSONResponse({"promises": await promises.list_all()})
 
 
+async def admin_study(request: Request):
+    """宝宝学习进度：GET 读 {"text","updated_at"}；PUT {"text"} 整篇覆盖（下个窗口生效）。"""
+    if not _check_admin(request):
+        return JSONResponse({"error": "Unauthorized"}, status_code=401)
+    if request.method == "PUT":
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "JSON 解析失败"}, status_code=400)
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str):
+            return JSONResponse({"ok": False, "error": "请求体要有 text（字符串）"}, status_code=400)
+        try:
+            updated_at = await study.admin_put(text)
+        except Exception as exc:
+            log.exception("控制台保存学习进度失败")
+            return JSONResponse({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+        log.info("控制台编辑学习进度（%d 字）", len(text.strip()))
+        return JSONResponse({"ok": True, "text": text.strip(), "updated_at": updated_at})
+    try:
+        d = await study.get()
+    except Exception as exc:
+        return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
+    return JSONResponse({"text": d["text"], "updated_at": d["updated_at"]})
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
     promises.load()
+    study.load()
     worker_notes.load()
     task = asyncio.create_task(background_worker())
     qtask = asyncio.create_task(quiet_worker())
@@ -858,6 +894,7 @@ app = Starlette(routes=[
     Route("/debug/xray", debug_xray, methods=["GET"]),
     Route("/admin/recall_log", admin_recall_log, methods=["GET"]),
     Route("/admin/promises", admin_promises, methods=["GET", "POST"]),
+    Route("/admin/study", admin_study, methods=["GET", "PUT"]),
     Route("/admin/cost", admin_cost, methods=["GET"]),
     Route("/admin/work", admin_work, methods=["GET"]),
     Route("/admin/recall_test", admin_recall_test, methods=["GET"]),

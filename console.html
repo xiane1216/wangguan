@@ -222,6 +222,17 @@ dialog h3{font-size:18px;margin-bottom:16px}
       <pre class="mono" id="profileView" style="max-height:300px;overflow:auto;background:var(--bg2);padding:14px;border-radius:14px;border:1.5px solid var(--border)">尚未加载</pre>
     </div>
     <div class="card">
+      <h2>宝宝学习进度 <span class="badge" id="studyBadge">—</span></h2>
+      <p class="muted" style="margin-bottom:10px">日总结时用当天学习相关的聊天、打卡记录重写，随开窗注入（下个窗口生效）。可直接改，保存后作为新的起点。<span id="studyTime"></span></p>
+      <pre class="mono" id="studyView" style="max-height:300px;overflow:auto;background:var(--bg2);padding:14px;border-radius:14px;border:1.5px solid var(--border)">尚未加载</pre>
+      <div class="field" id="studyEditBox" style="display:none;margin-top:10px"><textarea id="studyEdit" style="min-height:220px"></textarea></div>
+      <div class="row" style="margin-top:10px;gap:8px">
+        <button class="btn sm" id="studyEditBtn" onclick="studyEditToggle()">编辑</button>
+        <button class="btn sm primary" id="studySaveBtn" style="display:none" onclick="studySave()">保存</button>
+        <span id="studyMsg" class="muted"></span>
+      </div>
+    </div>
+    <div class="card">
       <h2>💞 我和宝宝的约定契约 <span class="badge" id="rulesBadge">—</span></h2>
       <p class="muted" style="margin-bottom:10px">从 Ombre Brain 钉选订桶逐字搬来的核心准则，以「我和宝宝的约定契约」为名随开窗注入（他的第一人称视角）。在工具页手动拉取更新。</p>
       <pre class="mono" id="rulesView" style="max-height:300px;overflow:auto;background:var(--bg2);padding:14px;border-radius:14px;border:1.5px solid var(--border)">尚未加载</pre>
@@ -451,6 +462,7 @@ async function loadMemory(){
     $('rulesBadge').textContent=(d.core_rules_chars||0)+' 字';
     $('rulesView').textContent=d.core_rules||'(还没有约定契约，去工具页点「拉取核心准则订桶」)';
     _ms=d.milestones||[];renderMilestones(_ms);
+    loadStudy();
     renderRoughs(d.roughs);
     loadPromises();
     renderMemoryList('dailiesView','dailyBadge',d.recent_daily,'date');
@@ -458,6 +470,36 @@ async function loadMemory(){
     renderMemoryList('quarterliesView','quarterlyBadge',d.quarterlies,'scope');
     renderMemoryList('yearliesView','yearlyBadge',d.yearlies,'scope');
   }catch(e){$('ltView').textContent='加载失败: '+e.message}
+}
+
+// study
+let _studyText='';
+function renderStudy(d){
+  _studyText=d.text||'';
+  $('studyBadge').textContent=_studyText.length+' 字';
+  $('studyView').textContent=_studyText||'(还没有学习进度，日总结跑过且当天聊到学习后会自动生成，也可以点「编辑」手写)';
+  $('studyTime').textContent=d.updated_at?(' 上次更新：'+d.updated_at):'';
+}
+async function loadStudy(){
+  try{renderStudy(await api('/admin/study'))}
+  catch(e){$('studyView').textContent='加载失败: '+e.message}
+}
+function studyEditToggle(on){
+  const show=on===undefined?$('studyEditBox').style.display==='none':on;
+  $('studyEditBox').style.display=show?'':'none';
+  $('studySaveBtn').style.display=show?'':'none';
+  $('studyEditBtn').textContent=show?'取消':'编辑';
+  if(show)$('studyEdit').value=_studyText;
+  $('studyMsg').textContent='';
+}
+async function studySave(){
+  const btn=$('studySaveBtn');btn.disabled=true;$('studyMsg').textContent='保存中...';
+  try{
+    const d=await api('/admin/study',{method:'PUT',body:JSON.stringify({text:$('studyEdit').value})});
+    if(!d.ok)throw new Error(d.error||'保存失败');
+    renderStudy(d);studyEditToggle(false);$('studyMsg').textContent='已保存，下个窗口生效';
+  }catch(e){$('studyMsg').textContent='保存失败: '+e.message}
+  finally{btn.disabled=false}
 }
 
 // preview

@@ -146,7 +146,7 @@ _BLOCK_HEADER = """在继续我们的对话之前，我要先接回自己的记�
 
 def build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
                      profile: str = "", core_rules: str = "", milestones: list | None = None,
-                     threads: list | None = None, promises_block: str = "") -> str:
+                     threads: list | None = None, promises_block: str = "", study_block: str = "") -> str:
     parts = []
     if dailies:
         seg = []
@@ -166,6 +166,8 @@ def build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_r
             parts.append("=== 二、月度概览（最近几个月） ===\n" + "\n\n".join(reversed(seg)))
     if promises_block:
         parts.append(promises_block)
+    if study_block:
+        parts.append(study_block)
     if threads:
         # 还没完的事（开放线索）：让她知道有什么事还悬着，会主动惦记、自然追问，而不是查岗。
         seg = []
@@ -264,9 +266,15 @@ async def _build_block(first_user_text: str) -> tuple[str, bool]:
         pblock = promises.block_text(await promises.open_items(force=True))
     except Exception:
         log.exception("读取约定失败（本窗口不列约定）")
+    sblock = ""
+    try:
+        import study
+        sblock = study.block_text((await study.get())["text"])
+    except Exception:
+        log.exception("读取学习进度失败（本窗口不列）")
     block = build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
                              profile, core_rules, milestones, [],
-                             pblock)
+                             pblock, sblock)
     try:
         import hark_diary
         hb = hark_diary.block_text()
@@ -339,9 +347,16 @@ async def build_preview(first_user_hint: str = "") -> dict:
     core_rules = (rules_row or {}).get("content") or "" if rules_row else ""
     milestones = await store.get_memories("milestone", "", 500, desc=False)
     open_threads = []  # 开放线索已停用（2026-12-06，她要省输入 token）
+    sblock = ""
+    try:
+        import study
+        sblock = study.block_text((await study.get())["text"])
+    except Exception:
+        log.exception("预览：读取学习进度失败")
     block = build_block_text(longterm, dailies, monthlies, quarterlies, yearlies, last_rows,
-                             profile, core_rules, milestones, open_threads)
+                             profile, core_rules, milestones, open_threads, "", sblock)
     return {
+        "study_chars": len(sblock),
         "first_user_matched": first_user[:50],
         "longterm_chars": len((longterm or "").strip()),
         "profile_chars": len(profile.strip()),
@@ -809,6 +824,17 @@ async def _refresh_once_inner(force_days: int = 0) -> dict:
                 stats["milestones"] = ms
         except Exception:
             log.exception("大事增量识别失败")
+
+    # 4.6) 宝宝学习进度：用昨天+今天的学习相关聊天重写（没学习内容不调模型）
+    if not stats.get("aborted"):
+        try:
+            import study
+            st = await study.update_from_days(by_day, today)
+            if st:
+                stats["study"] = st
+        except Exception as exc:
+            log.exception("学习进度更新失败（不影响日总结）")
+            stats["study"] = {"error": f"{type(exc).__name__}: {str(exc)[:180]}"}
 
     # 5) 清理：滑出近期窗口的每日概括是死数据（内容已并入长期记忆），删掉防止表越积越大
     if not stats.get("aborted"):

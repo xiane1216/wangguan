@@ -108,6 +108,15 @@ PROFILE_EXTRACT_MAX_TOKENS = _int("PROFILE_EXTRACT_MAX_TOKENS", 4000)  # 提取�
 PROFILE_COMPOSE_MAX_TOKENS = _int("PROFILE_COMPOSE_MAX_TOKENS", 4000)  # 成稿层输出 token 上限
 
 
+# ---- 宝宝学习进度（kind=study，study.py） ----
+STUDY_ENABLED = os.environ.get("STUDY_ENABLED", "1") == "1"        # 总开关：注入 + 日总结里更新 + 睡醒提示
+STUDY_PROMPT = os.environ.get("STUDY_PROMPT", "").strip()           # 重写提示词，留空用 study.py 里的默认（原样）
+STUDY_MAX_TOKENS = _int("STUDY_MAX_TOKENS", 1500)                   # 重写输出上限（400 字正文，思考已关）
+STUDY_WAKE_HINT = os.environ.get("STUDY_WAKE_HINT", "1") == "1"    # 睡醒第一句贴「帮她定今天计划」
+STUDY_WAKE_GAP_HOURS = _float("STUDY_WAKE_GAP_HOURS", 5)            # 隔多久算睡醒（同约定的 WAKE_GAP_HOURS）
+STUDY_WAKE_FROM = _int("STUDY_WAKE_FROM", 5)                        # 只在这个钟点区间内提示（北京时间，含）
+STUDY_WAKE_TO = _int("STUDY_WAKE_TO", 14)                           # 到这个钟点为止（不含）
+
 def supabase_ready() -> bool:
     return bool(SUPABASE_URL and SUPABASE_KEY)
 
