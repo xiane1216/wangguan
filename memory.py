@@ -84,7 +84,7 @@ def _window_key(first_user: str) -> str:
 def _parse_walltime(value) -> "datetime | None":
     """解析 App 写入的"墙上时钟"字符串（yyyy-MM-dd HH:mm:ss，被 Postgres 错标为 UTC）。
     返回 naive datetime，用于与 _now() 的墙上时钟直接比较（不做时区换算）。"""
-    s = str(value or "").strip()
+    s = str(value or "").strip().replace("T", " ")
     if not s:
         return None
     try:
